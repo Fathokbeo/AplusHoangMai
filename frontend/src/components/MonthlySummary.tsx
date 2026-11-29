@@ -235,14 +235,13 @@ async function exportLandscapePdf(node: HTMLElement, filename: string) {
   pdf.save(filename);
 }
 
-// Xuất Excel (.xlsx): cùng số liệu với bản PDF (ĐTB chính thức — thiếu KT tính 0, xếp theo hạng) nhưng ô điểm
-// để dạng SỐ để giáo viên tính toán tiếp được; giữ cột Hạng. Ô trống = chưa có điểm.
+// Xuất Excel (.xlsx): cùng số liệu với bản PDF (ĐTB chính thức — thiếu KT tính 0) nhưng GIỮ THỨ TỰ LỚP như trên
+// màn hình (chỉ bản PDF mới xếp theo hạng); ô điểm để dạng SỐ để giáo viên tính toán tiếp được; giữ cột Hạng.
+// Ô trống = chưa có điểm.
 async function exportExcel(data: any) {
   const XLSX = await import('xlsx');
   const sessions: any[] = data.sessions;
-  const students: any[] = data.students.map((st: any, i: number) => ({ st, i }))
-    .sort((a: any, b: any) => (a.st.rank_final ?? Infinity) - (b.st.rank_final ?? Infinity) || a.i - b.i)
-    .map((x: any) => x.st);
+  const students: any[] = data.students;
   const num = (v: number | null | undefined) => (v === null || v === undefined ? '' : Math.round(v * 100) / 100);
   const nCols = 2 + sessions.length * 2 + 3;
   const blank = () => Array(nCols).fill('');
