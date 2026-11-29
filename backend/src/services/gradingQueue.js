@@ -59,6 +59,10 @@ const KINDS = {
   },
 };
 let running = 0; // số bài đang chấm cùng lúc
+// Bài mà TIẾN TRÌNH NÀY đang thực sự chấm ("<loại>:<id>"). Bài ở trạng thái 'grading' trong DB mà không có ở đây
+// là bài mồ côi (server bị tắt/ngủ giữa lúc chấm, hoặc đợt chấm bị lỗi giữa chừng) → recoverOrphans đưa về hàng chờ.
+// Thêm vào set CÙNG LÚC (đồng bộ) với câu UPDATE đặt 'grading' để không có khe hở bị coi nhầm là mồ côi.
+const active = new Set();
 let quotaBlockedUntil = 0; // hết quota → tạm ngừng quét bài chờ cho tới thời điểm này
 
 // ── Ưu tiên ĐỘ CHÍNH XÁC: chỉ chấm bằng model chính xác nhất (preciseModels). Model đó quá tải / hết lượt →
@@ -476,7 +480,9 @@ async function gradeRecord(kind, submissionId, { force = false } = {}) {
   }
 
   // Đánh dấu đang chấm + tăng số lần thử
+  const activeKey = `${kind}:${submissionId}`;
   db.prepare(`UPDATE ${K.table} SET grading_status='grading', grading_attempts=COALESCE(grading_attempts,0)+1 WHERE id=?`).run(submissionId);
+  active.add(activeKey);
   try {
     let aiResult = null;
     if (ctx.needAi) {
@@ -498,6 +504,8 @@ async function gradeRecord(kind, submissionId, { force = false } = {}) {
   } catch (err) {
     handleFail(kind, K, sub, submissionId, err, { fast: urgent });
     throw err;
+  } finally {
+    active.delete(activeKey);
   }
 }
 
@@ -515,11 +523,16 @@ async function runScheduledGrading({ homeworkId = null, reason = '', realtime = 
   const K = KINDS.hw;
   const db = getDb();
   let graded = 0, failed = 0;
+  let claimed = [];
   try {
     const ids = db.prepare(`SELECT s.id FROM submissions s WHERE s.grading_status='scheduled'${homeworkId ? ' AND s.homework_id=?' : ''} ORDER BY s.submitted_at`)
       .all(...(homeworkId ? [homeworkId] : [])).map((r) => r.id);
     const claim = db.prepare(`UPDATE ${K.table} SET grading_status='grading' WHERE id=? AND grading_status='scheduled'`);
-    const claimed = ids.filter((id) => claim.run(id).changes === 1);
+    claimed = ids.filter((id) => {
+      if (claim.run(id).changes !== 1) return false;
+      active.add(`hw:${id}`);
+      return true;
+    });
     if (!claimed.length) return { graded: 0 };
     console.log(`[grading-queue] 🗂️ Đợt chấm gom (${reason || 'thủ công'}${realtime ? ', gọi nhanh' : ''}): ${claimed.length} bài`);
 
@@ -604,6 +617,7 @@ async function runScheduledGrading({ homeworkId = null, reason = '', realtime = 
     console.log(`[grading-queue] 🗂️ Xong đợt chấm gom (${parallel} nhóm chạy song song): ${graded} bài đã chấm, ${failed} bài chưa chấm được (${chunks.length} lượt nhóm)`);
     return { graded, failed, groups: chunks.length };
   } finally {
+    claimed.forEach((id) => active.delete(`hw:${id}`));
     runningRuns.delete(lockKey);
     if (fast) priorityActive = Math.max(0, priorityActive - 1);
   }
@@ -615,7 +629,10 @@ function queueRegrade(submissionId) {
   const db = getDb();
   const sub = db.prepare('SELECT id, homework_id FROM submissions WHERE id=?').get(submissionId);
   if (!sub) return null;
-  db.prepare("UPDATE submissions SET grading_status='scheduled', grading_attempts=0 WHERE id=? AND COALESCE(grading_status,'') <> 'grading'").run(submissionId);
+  // Chỉ bỏ qua khi bài đang được CHẤM THẬT trong tiến trình này; bài kẹt 'grading' (mồ côi) vẫn chấm lại được
+  if (!active.has(`hw:${sub.id}`)) {
+    db.prepare("UPDATE submissions SET grading_status='scheduled', grading_attempts=0 WHERE id=?").run(submissionId);
+  }
   return queueSoon(sub.homework_id, 20_000, { realtime: true, reason: `giáo viên bấm chấm lại bài #${sub.homework_id}` });
 }
 const soonAt = (homeworkId) => { const e = soonRuns.get(Number(homeworkId)); return e ? e.at : null; };
@@ -678,8 +695,25 @@ async function scheduleTick() {
   }
 }
 
+// Bài kẹt 'grading' mà tiến trình này không chấm (server tắt/ngủ giữa đợt chấm — Render gói free ngủ sau ~15 phút
+// không có ai truy cập, trong khi lô Batch có thể chờ hàng giờ) → đưa về 'pending' để chấm lại. Lần chấm bị cắt
+// ngang KHÔNG tính là một lần thử, nếu không sau vài đêm bài sẽ hết lượt thử và nằm "đang chấm" mãi.
+function recoverOrphans() {
+  const db = getDb();
+  for (const [kind, K] of Object.entries(KINDS)) {
+    const rows = db.prepare(`SELECT id FROM ${K.table} WHERE grading_status='grading'`).all();
+    const orphans = rows.filter((r) => !active.has(`${kind}:${r.id}`));
+    if (!orphans.length) continue;
+    const reset = db.prepare(`UPDATE ${K.table} SET grading_status='pending', grading_attempts=MAX(0, COALESCE(grading_attempts,0)-1)
+      WHERE id=? AND grading_status='grading'`);
+    orphans.forEach((r) => reset.run(r.id));
+    console.warn(`[grading-queue] ♻️ ${orphans.length} bài ${kind} bị kẹt "đang chấm" → xếp chấm lại: ${orphans.map((r) => `#${r.id}`).join(', ')}`);
+  }
+}
+
 // Gom các bài đang chờ ('pending', chưa quá số lần thử, có đáp án) vào hàng đợi
 function sweepPending() {
+  try { recoverOrphans(); } catch (err) { console.error('[grading-queue] khôi phục bài kẹt lỗi:', err.message); }
   if (Date.now() < quotaBlockedUntil) return;
   try {
     const db = getDb();
@@ -696,8 +730,14 @@ function sweepPending() {
 function startGradingWorker() {
   try {
     const db = getDb();
-    // Các bài bị treo ở trạng thái 'grading' từ lần chạy trước → đưa lại 'pending'
-    Object.values(KINDS).forEach((K) => db.prepare(`UPDATE ${K.table} SET grading_status='pending' WHERE grading_status='grading'`).run());
+    // Các bài bị treo ở trạng thái 'grading' từ lần chạy trước → recoverOrphans (trong sweepPending) đưa lại 'pending'.
+    // Sửa dữ liệu cũ: trước đây mỗi lần server tắt giữa đợt chấm bị tính 1 lần thử → bài 'pending' đã hết lượt thử
+    // không bao giờ được quét lại, giáo viên thấy "Đang chấm..." mãi. Cho các bài này thêm 1 lần chấm thật.
+    Object.values(KINDS).forEach((K) => {
+      const n = db.prepare(`UPDATE ${K.table} SET grading_attempts=? WHERE grading_status='pending' AND COALESCE(grading_attempts,0) >= ?`)
+        .run(MAX_ATTEMPTS - 1, MAX_ATTEMPTS).changes;
+      if (n) console.warn(`[grading-queue] ♻️ ${n} bài ${K.table} kẹt "đang chấm" (hết lượt thử) → chấm lại`);
+    });
     sweepPending();
     setInterval(sweepPending, SWEEP_INTERVAL_MS);
     // Lịch chấm gom: kiểm tra mỗi phút (và ngay khi khởi động — chạy bù nếu server ngủ đúng giờ chấm)

@@ -195,10 +195,11 @@ function batchEnabled() {
   return keys.allKeys().some((k) => keys.batchUsable(k.key));
 }
 
-async function apiGet(pathName, key) {
+// Có giới hạn thời gian: kết nối treo không được làm đợt chấm (đang chờ lô) đứng mãi — bài sẽ kẹt "đang chấm".
+async function apiGet(pathName, key, timeoutMs = 60_000) {
   const https = require('https');
   return new Promise((resolve, reject) => {
-    https.get(`https://generativelanguage.googleapis.com/v1beta/${pathName}`, { headers: { 'x-goog-api-key': key } }, (res) => {
+    const req = https.get(`https://generativelanguage.googleapis.com/v1beta/${pathName}`, { headers: { 'x-goog-api-key': key } }, (res) => {
       const chunks = [];
       res.on('data', (c) => chunks.push(c));
       res.on('end', () => {
@@ -206,7 +207,10 @@ async function apiGet(pathName, key) {
         try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { body = {}; }
         resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, body });
       });
-    }).on('error', reject);
+      res.on('error', reject);
+    });
+    req.setTimeout(timeoutMs, () => req.destroy(new Error('timeout')));
+    req.on('error', reject);
   });
 }
 
