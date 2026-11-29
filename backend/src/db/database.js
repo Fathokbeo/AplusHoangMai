@@ -480,6 +480,26 @@ function initSchema() {
   addCol('mock_attempts', 'graded_pages', 'TEXT');
   // Thi thử: các ô thông tin admin tự thêm (JSON [{ key, label, value }])
   addCol('mock_attempts', 'extra_info', 'TEXT');
+  // Thi thử: loại đề (NULL = theo lớp 6–12, 'tsa' / 'hsa' = thi đánh giá tư duy / năng lực), đề mục trong lớp
+  // (Giữa kì I, Cuối kì I… — giống chương "Đại số, Hình học" của bài tập) và video chữa đề.
+  addCol('mock_exams', 'track', 'TEXT');
+  addCol('mock_exams', 'section_id', 'INTEGER');
+  addCol('mock_exams', 'solution_video_url', 'TEXT');
+  db.exec(`CREATE TABLE IF NOT EXISTS mock_sections (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    grade INTEGER NOT NULL,
+    name TEXT NOT NULL,
+    display_order INTEGER DEFAULT 0,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+  )`);
+  // Lần đầu: mỗi lớp 6–12 có sẵn 4 đề mục theo học kì (admin sửa/xoá/thêm được; chỉ tạo 1 lần)
+  if (!db.prepare("SELECT 1 FROM site_settings WHERE key='mock_sections_seeded'").get()) {
+    const ins = db.prepare('INSERT INTO mock_sections (grade, name, display_order) VALUES (?, ?, ?)');
+    db.transaction(() => {
+      for (let g = 6; g <= 12; g++) ['Giữa kì I', 'Cuối kì I', 'Giữa kì II', 'Cuối kì II'].forEach((n, i) => ins.run(g, n, i + 1));
+      db.prepare("INSERT INTO site_settings (key, value) VALUES ('mock_sections_seeded', '1')").run();
+    })();
+  }
   // Kho API key Gemini cho AI chấm bài (admin thêm/xoá ở trang "AI chấm bài"; luôn hiển thị dạng che).
   // Tách riêng khỏi site_settings vì site_settings có API công khai.
   // Đợt chấm gom đã chạy (để không chạy trùng: "daily:YYYY-MM-DD", "predue:<bài tập>:<hạn nộp>")

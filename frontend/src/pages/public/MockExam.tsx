@@ -4,6 +4,9 @@ import api from '../../lib/api';
 import PublicLayout from '../../components/PublicLayout';
 import SubmitHomeworkView from '../../components/SubmitHomeworkView';
 import GradingDetails from '../../components/GradingDetails';
+import FileViewer from '../../components/FileViewer';
+import VideoPlayer from '../../components/VideoPlayer';
+import StructuredAnswerReview from '../../components/StructuredAnswerReview';
 import Modal from '../../components/Modal';
 import { type StudentAnswers } from '../../components/PartsSolver';
 import { toast } from '../../components/Toast';
@@ -13,7 +16,7 @@ import {
   PART_LABELS, PART_ORDER, type PartKey,
 } from '../../lib/homeworkParts';
 import { DEFAULT_INFO_FIELDS, MOCK_GRADES as GRADES, validateInfoValues, displayValue, type InfoField, type InfoValues } from '../../lib/mockInfoFields';
-import { ClipboardCheck, Clock, FileText, ChevronRight, CheckCircle2, RotateCcw, ArrowLeft, Edit, Loader2 } from 'lucide-react';
+import { ClipboardCheck, Clock, FileText, ChevronRight, CheckCircle2, RotateCcw, ArrowLeft, Edit, Loader2, Image as ImageIcon, PlayCircle } from 'lucide-react';
 
 // Thi thử cho khách vãng lai (KHÔNG cần đăng nhập):
 //   /thi-thu       chọn khối 6–12 → thấy ngay các đề của khối; bấm "Làm bài" lần đầu → điền thông tin (admin
@@ -112,18 +115,27 @@ function InfoForm({ fields, values, onChange, touched, onTouch }: {
 }
 
 // ─────────────────────── /thi-thu: chọn khối → danh sách đề → điền thông tin khi bắt đầu làm ───────────────────────
+// Nhóm đề: '6'…'12' (theo lớp) hoặc 'tsa' / 'hsa' (thi đánh giá tư duy / năng lực — không theo lớp)
+const TRACKS: { key: 'tsa' | 'hsa'; label: string; full: string }[] = [
+  { key: 'tsa', label: 'TSA', full: 'Đánh giá tư duy (TSA) — ĐH Bách khoa Hà Nội' },
+  { key: 'hsa', label: 'HSA', full: 'Đánh giá năng lực (HSA) — ĐHQG Hà Nội' },
+];
+const isCat = (v: unknown): v is string => typeof v === 'string' && (GRADES.includes(Number(v)) || TRACKS.some((t) => t.key === v));
+const examCatLabel = (exam: any) => (exam.track ? String(exam.track).toUpperCase() : exam.grade ? `Lớp ${exam.grade}` : 'Mọi khối');
+
 export function MockExamList() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const fields = useInfoFields();
   const [allExams, setAllExams] = useState<any[] | null>(null);
-  const [grade, setGrade] = useState<number | null>(() => {
-    const q = Number(params.get('khoi'));
-    if (GRADES.includes(q)) return q;
-    const s = Number(storedInfo().grade);
-    if (GRADES.includes(s)) return s;
-    const g = Number(store.get<number>(GRADE_KEY));
-    return GRADES.includes(g) ? g : null;
+  const [sections, setSections] = useState<any[]>([]);
+  const [cat, setCat] = useState<string | null>(() => {
+    const q = params.get('khoi');
+    if (isCat(q)) return q;
+    const s = String(storedInfo().grade || '');
+    if (isCat(s)) return s;
+    const g = String(store.get<string | number>(GRADE_KEY) ?? '');
+    return isCat(g) ? g : null;
   });
   const [info, setInfo] = useState<InfoValues>(() => storedInfo());
   const [form, setForm] = useState<{ exam: any | null } | null>(null); // hộp điền thông tin (exam = đề sẽ làm sau khi điền)
@@ -132,12 +144,13 @@ export function MockExamList() {
 
   useEffect(() => {
     api.get('/public/mock-exams').then((r) => setAllExams(r.data)).catch(() => setAllExams([]));
+    api.get('/public/mock-exams/sections').then((r) => setSections(r.data)).catch(() => setSections([]));
   }, []);
 
-  const pickGrade = (g: number) => {
-    setGrade(g);
-    store.set(GRADE_KEY, g);
-    params.set('khoi', String(g));
+  const pickCat = (c: string) => {
+    setCat(c);
+    store.set(GRADE_KEY, c);
+    params.set('khoi', c);
     setParams(params, { replace: true });
   };
 
@@ -150,7 +163,9 @@ export function MockExamList() {
       navigate(`/thi-thu/${exam.id}`);
       return;
     }
-    setInfo((prev) => ({ ...prev, grade: examGrade || prev.grade || (grade ? String(grade) : '') }));
+    const tabGrade = cat && GRADES.includes(Number(cat)) ? cat : '';
+    // Đề TSA/HSA: thường là học sinh lớp 12
+    setInfo((prev) => ({ ...prev, grade: examGrade || prev.grade || tabGrade || (exam.track ? '12' : '') }));
     setTouched({});
     setForm({ exam });
   };
@@ -163,7 +178,8 @@ export function MockExamList() {
     params.delete('lam');
     setParams(params, { replace: true });
     if (e) {
-      if (e.grade && GRADES.includes(Number(e.grade))) setGrade(Number(e.grade));
+      const c = e.track ? String(e.track) : e.grade ? String(e.grade) : null;
+      if (isCat(c)) setCat(c);
       openStart(e);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -179,33 +195,51 @@ export function MockExamList() {
     if (exam) navigate(`/thi-thu/${exam.id}`);
   };
 
-  const forGrade = (g: number) => (allExams || []).filter((e) => e.grade == null || Number(e.grade) === g);
-  const exams = grade ? forGrade(grade) : [];
+  // Đề của 1 nhóm: lớp → đề của lớp đó + đề "mọi khối"; TSA/HSA → đề loại đó
+  const examsOf = (c: string) => (allExams || []).filter((e) => (
+    TRACKS.some((t) => t.key === c) ? e.track === c : !e.track && (e.grade == null || Number(e.grade) === Number(c))
+  ));
+  const exams = cat ? examsOf(cat) : [];
+  const track = TRACKS.find((t) => t.key === cat);
+  // Lớp: chia theo đề mục (Giữa kì I, Cuối kì I…) đúng thứ tự admin xếp; đề chưa phân mục / mọi khối → "Đề khác"
+  const groups: { key: string; title: string | null; list: any[] }[] = [];
+  if (cat && !track) {
+    sections.filter((s) => Number(s.grade) === Number(cat)).forEach((s) => {
+      const list = exams.filter((e) => e.section_id === s.id);
+      if (list.length) groups.push({ key: `s${s.id}`, title: s.name, list });
+    });
+    const rest = exams.filter((e) => !groups.some((g) => g.list.includes(e)));
+    if (rest.length) groups.push({ key: 'rest', title: groups.length ? 'Đề khác' : null, list: rest });
+  } else if (exams.length) groups.push({ key: 'all', title: null, list: exams });
+
+  const chip = (c: string, label: string, accent: string) => {
+    const n = allExams ? examsOf(c).length : null;
+    const on = cat === c;
+    return (
+      <button key={c} type="button" onClick={() => pickCat(c)} className="btn btn-sm"
+        style={{
+          borderRadius: 99, padding: '0.45rem 1rem', fontWeight: 700,
+          background: on ? accent : 'white', color: on ? 'white' : '#444',
+          border: on ? `1px solid ${accent}` : '1px solid #E0E0E0', boxShadow: on ? '0 2px 8px rgba(0,0,0,0.18)' : 'none',
+        }}>
+        {label}{n != null ? <span style={{ fontWeight: 500, opacity: 0.8 }}> · {n} đề</span> : null}
+      </button>
+    );
+  };
 
   return (
     <PublicLayout>
       <section style={{ maxWidth: PAGE_MAX, margin: '0 auto', padding: '2rem' }}>
         <h1 className="page-title" style={{ margin: 0 }}>Thi thử</h1>
         <p style={{ color: '#888', margin: '4px 0 1.25rem', fontSize: '0.9rem' }}>
-          Làm đề thi thử miễn phí ngay trên web, không cần tài khoản. Chọn khối lớp để xem các đề; nộp bài xong hệ thống chấm và trả điểm sau vài phút.
+          Làm đề thi thử miễn phí ngay trên web, không cần tài khoản. Chọn khối lớp hoặc kỳ thi TSA / HSA để xem các đề; nộp bài xong hệ thống chấm, trả điểm kèm bài chấm, đáp án và video chữa (nếu có).
         </p>
 
-        {/* Chọn khối lớp */}
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16 }}>
-          {GRADES.map((g) => {
-            const n = allExams ? forGrade(g).length : null;
-            const on = grade === g;
-            return (
-              <button key={g} type="button" onClick={() => pickGrade(g)} className="btn btn-sm"
-                style={{
-                  borderRadius: 99, padding: '0.45rem 1rem', fontWeight: 700,
-                  background: on ? '#C62828' : 'white', color: on ? 'white' : '#444',
-                  border: on ? '1px solid #C62828' : '1px solid #E0E0E0', boxShadow: on ? '0 2px 8px rgba(198,40,40,0.25)' : 'none',
-                }}>
-                Lớp {g}{n != null ? <span style={{ fontWeight: 500, opacity: 0.8 }}> · {n} đề</span> : null}
-              </button>
-            );
-          })}
+        {/* Chọn khối lớp / kỳ thi */}
+        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16, alignItems: 'center' }}>
+          {GRADES.map((g) => chip(String(g), `Lớp ${g}`, '#C62828'))}
+          <span style={{ width: 1, height: 26, background: '#E0E0E0', margin: '0 4px' }} />
+          {TRACKS.map((t) => chip(t.key, t.label, '#1565C0'))}
         </div>
 
         {hasInfo && (
@@ -214,16 +248,27 @@ export function MockExamList() {
           </div>
         )}
 
-        {!grade ? (
-          <div className="card" style={{ textAlign: 'center', color: '#888', padding: '2.5rem' }}>Chọn khối lớp ở trên để xem các đề thi thử.</div>
+        {!cat ? (
+          <div className="card" style={{ textAlign: 'center', color: '#888', padding: '2.5rem' }}>Chọn khối lớp hoặc kỳ thi TSA / HSA ở trên để xem các đề thi thử.</div>
         ) : allExams === null ? <div style={{ color: '#999' }}>Đang tải…</div> : exams.length === 0 ? (
-          <div className="card" style={{ textAlign: 'center', color: '#888', padding: '2.5rem' }}>Hiện chưa có đề thi thử nào cho lớp {grade}. Quay lại sau nhé!</div>
+          <div className="card" style={{ textAlign: 'center', color: '#888', padding: '2.5rem' }}>
+            Hiện chưa có đề thi thử {track ? track.label : `lớp ${cat}`} nào. Quay lại sau nhé!
+          </div>
         ) : (
           <>
-            <h2 className="section-title" style={{ margin: '0 0 1rem' }}>Đề thi thử lớp {grade}</h2>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 20 }}>
-              {exams.map((e) => <MockExamCard key={e.id} exam={e} onStart={() => openStart(e)} />)}
-            </div>
+            <h2 className="section-title" style={{ margin: '0 0 1rem' }}>{track ? `Đề thi thử ${track.full}` : `Đề thi thử lớp ${cat}`}</h2>
+            {groups.map((g) => (
+              <div key={g.key} style={{ marginBottom: 26 }}>
+                {g.title && (
+                  <h3 style={{ margin: '0 0 12px', fontSize: '1.02rem', fontWeight: 800, color: '#1A1A2E', display: 'flex', alignItems: 'center', gap: 8, borderLeft: '4px solid #C62828', paddingLeft: 10 }}>
+                    {g.title} <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#999' }}>{g.list.length} đề</span>
+                  </h3>
+                )}
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(260px, 1fr))', gap: 20 }}>
+                  {g.list.map((e) => <MockExamCard key={e.id} exam={e} onStart={() => openStart(e)} />)}
+                </div>
+              </div>
+            ))}
           </>
         )}
       </section>
@@ -260,7 +305,7 @@ export function MockExamCard({ exam, onStart }: { exam: any; onStart?: () => voi
         <h3 style={{ margin: '0 0 6px', fontSize: '1rem', fontWeight: 700, color: '#1A1A2E' }}>{exam.title}</h3>
         {exam.description && <p style={{ margin: '0 0 8px', fontSize: '0.85rem', color: '#888', lineHeight: 1.5 }}>{exam.description}</p>}
         <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px 12px', fontSize: '0.78rem', color: '#999', marginBottom: 12 }}>
-          <span>{exam.grade ? `Lớp ${exam.grade}` : 'Mọi khối'}</span>
+          <span>{examCatLabel(exam)}</span>
           <span>{partsSummary(exam)}</span>
           {exam.time_limit_minutes && <span><Clock size={12} style={{ verticalAlign: 'middle', marginRight: 3 }} />{exam.time_limit_minutes} phút</span>}
           <span>Thang {exam.max_score} điểm</span>
@@ -400,7 +445,7 @@ export default function MockExamTake() {
         {exam.description && <p style={{ color: '#666', lineHeight: 1.6, margin: '12px 0 0', fontSize: '0.9rem' }}>{exam.description}</p>}
 
         {step === 'result' ? (
-          <ResultCard result={result} fields={fields} onRetake={retake} />
+          <ResultCard result={result} fields={fields} onRetake={retake} attempt={attempt} />
         ) : (
           <div className="card" style={{ marginTop: '1.25rem' }}>
             <h2 className="section-title" style={{ margin: '0 0 10px' }}>Thông tin học sinh</h2>
@@ -446,7 +491,7 @@ export default function MockExamTake() {
 }
 
 // Kết quả: "vui lòng chờ" khi đang chấm → điểm + thông tin học sinh + chi tiết từng câu
-function ResultCard({ result, fields, onRetake }: { result: any; fields: InfoField[] | null; onRetake: () => void }) {
+function ResultCard({ result, fields, onRetake, attempt }: { result: any; fields: InfoField[] | null; onRetake: () => void; attempt: { id: number; token: string } | null }) {
   const grading = !result || result.grading_status === 'pending' || result.grading_status === 'grading';
   if (grading) return (
     <div className="card" style={{ marginTop: '1.25rem', textAlign: 'center', padding: '2rem 1.25rem' }}>
@@ -462,6 +507,7 @@ function ResultCard({ result, fields, onRetake }: { result: any; fields: InfoFie
       <div style={{ fontWeight: 700, fontSize: '1.05rem', marginTop: 10 }}>Đã nộp bài thành công</div>
       <div style={{ color: '#888', fontSize: '0.88rem', marginTop: 4 }}>Trung tâm sẽ chấm và liên hệ phụ huynh để báo kết quả.</div>
       <div style={{ marginTop: 14, textAlign: 'left' }}><InfoSummary fields={fields} values={result} /></div>
+      <div style={{ textAlign: 'left' }}><ReviewSection review={result.review} attempt={attempt} /></div>
       <button className="btn btn-ghost btn-sm" style={{ marginTop: 14 }} onClick={onRetake}><RotateCcw size={14} /> Làm lại đề</button>
     </div>
   );
@@ -484,12 +530,53 @@ function ResultCard({ result, fields, onRetake }: { result: any; fields: InfoFie
           <strong>Nhận xét:</strong> {result.feedback}
         </div>
       )}
+      <ReviewSection review={result.review} attempt={attempt} />
       <GradingDetails details={result.grading_details} />
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 16 }}>
         <button className="btn btn-ghost btn-sm" onClick={onRetake}><RotateCcw size={14} /> Làm lại đề</button>
         <Link to="/thi-thu" className="btn btn-outline btn-sm">Thử đề khác</Link>
         <a href="/#contact" className="btn btn-primary btn-sm">Đăng ký học thử</a>
       </div>
+    </div>
+  );
+}
+
+// Xem lại sau khi thi xong: bài chấm (ảnh AI sửa trên bài làm), đáp án (file + đáp án từng câu), video chữa
+function ReviewSection({ review, attempt }: { review: any; attempt: { id: number; token: string } | null }) {
+  const [view, setView] = useState<{ title: string; files: string[] } | null>(null);
+  const [video, setVideo] = useState(false);
+  if (!review || !attempt) return null;
+  const base = `/api/public/mock-exams/attempts/${attempt.id}`;
+  const q = `?token=${encodeURIComponent(attempt.token)}`;
+  const graded = Array.from({ length: review.graded_pages || 0 }, (_, i) => `${base}/graded/${i}.jpg${q}`);
+  const answerUrl = review.answer_file_name ? `${base}/answer/${review.answer_file_name}${q}` : null;
+  const objective = review.exam_type !== 'hsa' && hasObjectiveParts(parsePartsConfig(review.parts_config)) && review.structured_answers;
+  if (!graded.length && !answerUrl && !review.solution_video_url && !objective) return null;
+  return (
+    <div style={{ marginTop: 16, padding: '0.9rem 1rem', background: '#F7F9FC', borderRadius: 10, border: '1px solid #E3EAF5' }}>
+      <div style={{ fontWeight: 800, fontSize: '0.95rem', color: '#1A1A2E', marginBottom: 10 }}>Xem lại bài thi</div>
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+        {graded.length > 0 && (
+          <button className="btn btn-primary btn-sm" onClick={() => setView({ title: 'Bài chấm', files: graded })}>
+            <ImageIcon size={14} /> Xem bài chấm ({graded.length} trang)
+          </button>
+        )}
+        {answerUrl && (
+          <button className="btn btn-success btn-sm" onClick={() => setView({ title: 'Đáp án', files: [answerUrl] })}>
+            <FileText size={14} /> Xem đáp án
+          </button>
+        )}
+        {review.solution_video_url && (
+          <button className="btn btn-secondary btn-sm" onClick={() => setVideo(true)}>
+            <PlayCircle size={14} /> Video chữa đề
+          </button>
+        )}
+      </div>
+      {objective && <StructuredAnswerReview partsConfig={review.parts_config} structuredAnswers={review.structured_answers} />}
+      {view && <FileViewer files={view.files} title={view.title} onClose={() => setView(null)} />}
+      <Modal open={video} onClose={() => setVideo(false)} title="Video chữa đề" size="xl">
+        {video && <VideoPlayer url={review.solution_video_url} type="youtube" />}
+      </Modal>
     </div>
   );
 }

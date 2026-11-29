@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../../lib/api';
 import Modal from '../../components/Modal';
@@ -9,7 +9,6 @@ import HsaEditor from '../../components/HsaEditor';
 import { toast } from '../../components/Toast';
 import useIsMobile from '../../lib/useIsMobile';
 import { matchesNameSearch } from '../../lib/vietnameseName';
-import { MOCK_GRADES } from '../../lib/mockInfoFields';
 import {
   emptyPartsConfig, normalizePartsConfig, computeMaxScore, anyPartEnabled, emptyHsaConfig, parseHsaConfig, hsaMaxScore,
   PART_LABELS, PART_ORDER, type PartsConfig, type HsaConfig, type ExamType,
@@ -202,7 +201,15 @@ function AttemptsTab({ exams }: { exams: any[] }) {
 }
 
 // ── Đề thi ───────────────────────────────────────────────────────────────────
-const emptyForm = { title: '', description: '', grade: '', max_score: '10', grading_note: '', exam_type: 'thpt' as ExamType, time_limit_minutes: '', display_order: '0', active: true };
+const emptyForm = {
+  title: '', description: '', grade: '', max_score: '10', grading_note: '', exam_type: 'thpt' as ExamType, time_limit_minutes: '', display_order: '0', active: true,
+  track: '', section_id: '', solution_video_url: '',
+};
+// Nhóm đề: lớp 6–12 (chia tiếp theo đề mục Giữa kì I, Cuối kì I…), TSA, HSA, "Mọi khối"
+const TRACK_LABEL: Record<string, string> = { tsa: 'TSA', hsa: 'HSA' };
+const catOf = (e: any) => (e.track ? String(e.track) : e.grade ? String(e.grade) : 'none');
+const catLabel = (c: string) => (TRACK_LABEL[c] || (c === 'none' ? 'Mọi khối' : `Lớp ${c}`));
+const CAT_ORDER = [...[6, 7, 8, 9, 10, 11, 12].map(String), 'tsa', 'hsa', 'none'];
 const GRADE_OPTIONS = [6, 7, 8, 9, 10, 11, 12];
 
 function ExamsTab({ exams, reload }: { exams: any[]; reload: () => void }) {
@@ -214,13 +221,23 @@ function ExamsTab({ exams, reload }: { exams: any[]; reload: () => void }) {
   const [hsa, setHsa] = useState<HsaConfig>(emptyHsaConfig());
   const [files, setFiles] = useState<{ pdf?: File; answer?: File }>({});
   const [saving, setSaving] = useState(false);
-  // Lọc theo khối: 'all' = xem tất cả (chia mục theo lớp), số = 1 khối, 0 = đề "Mọi khối"
-  const [gradeFilter, setGradeFilter] = useState<'all' | number>('all');
+  // Lọc: 'all' = xem tất cả (chia mục theo lớp / TSA / HSA), '6'…'12', 'tsa', 'hsa', 'none' (mọi khối)
+  const [filter, setFilter] = useState<string>('all');
+  // Đề mục trong từng lớp (Giữa kì I, Cuối kì I…)
+  const [sections, setSections] = useState<any[]>([]);
+  const loadSections = () => api.get('/admin/mock-exams/sections').then((r) => setSections(r.data)).catch(() => {});
+  useEffect(() => { loadSections(); }, []);
+  const sectionsOf = (grade: string | number) => sections.filter((x) => Number(x.grade) === Number(grade));
   const pdfRef = useRef<HTMLInputElement>(null);
   const answerRef = useRef<HTMLInputElement>(null);
 
-  const openCreate = () => {
-    setEditing(null); setForm({ ...emptyForm, grade: typeof gradeFilter === 'number' && gradeFilter > 0 ? String(gradeFilter) : '' }); setParts(emptyPartsConfig()); setHsa(emptyHsaConfig()); setFiles({}); setModal(true);
+  // Thêm đề: điền sẵn nhóm đang xem (lớp / TSA / HSA) và đề mục nếu bấm "+" trong 1 đề mục
+  const openCreate = (preset: { section_id?: number } = {}) => {
+    const track = filter === 'tsa' || filter === 'hsa' ? filter : '';
+    const grade = /^\d+$/.test(filter) ? filter : '';
+    setEditing(null);
+    setForm({ ...emptyForm, track, grade, section_id: preset.section_id ? String(preset.section_id) : '', exam_type: track === 'hsa' ? 'hsa' : 'thpt' });
+    setParts(emptyPartsConfig()); setHsa(emptyHsaConfig()); setFiles({}); setModal(true);
   };
   const openEdit = (e: any) => {
     setEditing(e);
@@ -228,6 +245,7 @@ function ExamsTab({ exams, reload }: { exams: any[]; reload: () => void }) {
       title: e.title, description: e.description || '', grade: e.grade ? String(e.grade) : '', max_score: String(e.max_score ?? 10), grading_note: e.grading_note || '',
       exam_type: e.exam_type === 'hsa' ? 'hsa' : 'thpt', time_limit_minutes: e.time_limit_minutes ? String(e.time_limit_minutes) : '',
       display_order: String(e.display_order ?? 0), active: !!e.active,
+      track: e.track || '', section_id: e.section_id ? String(e.section_id) : '', solution_video_url: e.solution_video_url || '',
     });
     setParts(normalizePartsConfig(e.parts_config));
     setHsa(parseHsaConfig(e.hsa_config) || emptyHsaConfig());
@@ -269,6 +287,32 @@ function ExamsTab({ exams, reload }: { exams: any[]; reload: () => void }) {
     reload();
   };
 
+  const addSection = async (grade: string) => {
+    const name = prompt(`Tên đề mục mới cho lớp ${grade} (vd: Giữa kì I, Ôn thi vào 10):`);
+    if (!name || !name.trim()) return;
+    try { await api.post('/admin/mock-exams/sections', { grade, name: name.trim() }); loadSections(); }
+    catch (err: any) { toast.error(err.response?.data?.message || 'Không thêm được đề mục'); }
+  };
+  const renameSection = async (sec: any) => {
+    const name = prompt('Đổi tên đề mục:', sec.name);
+    if (!name || !name.trim() || name.trim() === sec.name) return;
+    await api.put(`/admin/mock-exams/sections/${sec.id}`, { name: name.trim() }); loadSections();
+  };
+  const removeSection = async (sec: any, count: number) => {
+    if (!confirm(`Xoá đề mục "${sec.name}"?${count ? `\n\n${count} đề trong mục này KHÔNG bị xoá — chỉ chuyển về "Chưa phân mục".` : ''}`)) return;
+    await api.delete(`/admin/mock-exams/sections/${sec.id}`); loadSections(); reload();
+  };
+  // Đổi chỗ 2 đề mục liền nhau (↑ / ↓)
+  const moveSection = async (list: any[], i: number, d: number) => {
+    const a = list[i]; const b = list[i + d];
+    if (!a || !b) return;
+    await Promise.all([
+      api.put(`/admin/mock-exams/sections/${a.id}`, { display_order: i + d + 1 }),
+      api.put(`/admin/mock-exams/sections/${b.id}`, { display_order: i + 1 }),
+    ]);
+    loadSections();
+  };
+
   const partSummary = (e: any) => {
     if (e.exam_type === 'hsa') { const c = parseHsaConfig(e.hsa_config); return c ? `HSA · ${c.questions.length} câu` : 'HSA'; }
     const c = normalizePartsConfig(e.parts_config);
@@ -276,74 +320,109 @@ function ExamsTab({ exams, reload }: { exams: any[]; reload: () => void }) {
     return on.length ? on.map((k) => PART_LABELS[k]).join(' · ') : 'Chưa chọn phần';
   };
 
-  // Chia đề theo khối: Lớp 6 → 12, rồi "Mọi khối" (đề không gắn khối, hiện ở mọi lớp)
-  const byGrade = new Map<number, any[]>();
-  exams.forEach((e) => { const g = Number(e.grade) || 0; byGrade.set(g, [...(byGrade.get(g) || []), e]); });
-  const gradeOrder = [...MOCK_GRADES, ...[...byGrade.keys()].filter((g) => g && !MOCK_GRADES.includes(g)).sort((a, b) => a - b), 0];
-  const gradeChips: ['all' | number, string, number][] = [
+  const byCat = new Map<string, any[]>();
+  exams.forEach((e) => { const c = catOf(e); byCat.set(c, [...(byCat.get(c) || []), e]); });
+  const cats = [...CAT_ORDER, ...[...byCat.keys()].filter((c) => !CAT_ORDER.includes(c))];
+  const chips: [string, string, number][] = [
     ['all', 'Tất cả', exams.length],
-    ...gradeOrder.filter((g) => g !== 0 || byGrade.has(0)).map((g): [number, string, number] => [g, g ? `Lớp ${g}` : 'Mọi khối', (byGrade.get(g) || []).length]),
+    ...cats.filter((c) => c !== 'none' || byCat.has('none')).map((c): [string, string, number] => [c, catLabel(c), (byCat.get(c) || []).length]),
   ];
-  const visibleSections: [number, any[]][] = gradeOrder
-    .filter((g) => (gradeFilter === 'all' ? byGrade.has(g) : g === gradeFilter))
-    .map((g): [number, any[]] => [g, byGrade.get(g) || []])
-    .filter(([, list]) => list.length > 0);
+  const isGradeView = /^\d+$/.test(filter);
+  const sectionName = (id: number) => sections.find((x) => x.id === id)?.name;
+
+  const examCard = (e: any) => (
+    <div key={e.id} className="card" style={{ padding: '1rem 1.1rem', opacity: e.active ? 1 : 0.6, display: 'flex', flexDirection: 'column', gap: 6 }}>
+      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+        <div style={{ flex: 1, minWidth: 0, fontWeight: 800, fontSize: '1rem', color: '#1A1A2E' }}>{e.title}</div>
+        <span className="badge badge-blue">{catLabel(catOf(e))}</span>
+        {!isGradeView && e.section_id && sectionName(e.section_id) && <span className="badge badge-purple">{sectionName(e.section_id)}</span>}
+        {!e.active && <span className="badge badge-gray">Đang ẩn</span>}
+      </div>
+      {e.description && <div style={{ fontSize: '0.82rem', color: '#777', lineHeight: 1.5 }}>{e.description}</div>}
+      <div style={{ fontSize: '0.78rem', color: '#6A1B9A', fontWeight: 600 }}>{partSummary(e)}</div>
+      <div style={{ fontSize: '0.78rem', color: '#888' }}>
+        Thang {e.max_score} điểm{e.time_limit_minutes ? ` · ${e.time_limit_minutes} phút` : ''} · {e.pdf_file ? 'có đề PDF' : 'chưa có đề PDF'} · {e.answer_file ? 'có đáp án' : 'chưa có đáp án'}{e.solution_video_url ? ' · có video chữa' : ''}
+      </div>
+      <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#1565C0' }}>{e.attempt_count || 0} bài làm</div>
+      <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+        <a className="btn btn-ghost btn-sm" href={`/thi-thu/${e.id}`} target="_blank" rel="noreferrer"><Eye size={13} /> Xem trang thi</a>
+        <span style={{ flex: 1 }} />
+        <button className="btn btn-ghost btn-sm btn-icon" title={e.active ? 'Ẩn khỏi trang chủ' : 'Hiện trên trang chủ'} onClick={() => toggleActive(e)}>{e.active ? <EyeOff size={14} /> : <Eye size={14} />}</button>
+        <button className="btn btn-ghost btn-sm btn-icon" title="Sửa" onClick={() => openEdit(e)}><Edit size={14} /></button>
+        <button className="btn btn-ghost btn-sm btn-icon" title="Xóa" style={{ color: '#C62828' }} onClick={() => remove(e)}><Trash2 size={14} /></button>
+      </div>
+    </div>
+  );
+  const grid = (list: any[]) => (
+    <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(300px, 100%), 1fr))', gap: 14 }}>{list.map(examCard)}</div>
+  );
+  const groupTitle = (title: string, n: number, extra?: ReactNode, color = '#2E7D32') => (
+    <h3 style={{ margin: '0 0 10px', fontSize: '1.02rem', fontWeight: 800, color, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+      {title}<span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#888' }}>{n} đề</span>{extra}
+    </h3>
+  );
+
+  // Xem 1 lớp: chia theo đề mục (kể cả mục chưa có đề — để admin thấy và thêm đề), rồi "Chưa phân mục"
+  const gradeView = () => {
+    const list = byCat.get(filter) || [];
+    const secs = sectionsOf(filter);
+    const loose = list.filter((e) => !e.section_id || !secs.some((x) => x.id === e.section_id));
+    return (
+      <>
+        {secs.map((sec, i) => {
+          const inSec = list.filter((e) => e.section_id === sec.id);
+          return (
+            <section key={sec.id} style={{ marginBottom: 22, paddingLeft: 10, borderLeft: '4px solid #C8E6C9' }}>
+              {groupTitle(sec.name, inSec.length, (
+                <span style={{ display: 'inline-flex', gap: 2, marginLeft: 'auto' }}>
+                  <button className="btn btn-ghost btn-sm" onClick={() => openCreate({ section_id: sec.id })}><Plus size={13} /> Thêm đề</button>
+                  <button className="btn btn-ghost btn-sm btn-icon" title="Lên" disabled={i === 0} onClick={() => moveSection(secs, i, -1)}>↑</button>
+                  <button className="btn btn-ghost btn-sm btn-icon" title="Xuống" disabled={i === secs.length - 1} onClick={() => moveSection(secs, i, 1)}>↓</button>
+                  <button className="btn btn-ghost btn-sm btn-icon" title="Đổi tên" onClick={() => renameSection(sec)}><Edit size={13} /></button>
+                  <button className="btn btn-ghost btn-sm btn-icon" title="Xoá đề mục" style={{ color: '#C62828' }} onClick={() => removeSection(sec, inSec.length)}><Trash2 size={13} /></button>
+                </span>
+              ))}
+              {inSec.length ? grid(inSec) : <div style={{ fontSize: '0.82rem', color: '#aaa', padding: '0.4rem 0 0.6rem' }}>Chưa có đề nào trong mục này.</div>}
+            </section>
+          );
+        })}
+        {loose.length > 0 && (
+          <section style={{ marginBottom: 22, paddingLeft: 10, borderLeft: '4px solid #EEE' }}>
+            {groupTitle('Chưa phân mục', loose.length, undefined, '#888')}
+            {grid(loose)}
+          </section>
+        )}
+        <button className="btn btn-ghost btn-sm" onClick={() => addSection(filter)}><Plus size={14} /> Thêm đề mục cho lớp {filter}</button>
+      </>
+    );
+  };
+  const visible = cats.filter((c) => (filter === 'all' ? byCat.has(c) : c === filter));
 
   return (
     <div>
       <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 14 }}>
-        <button className="btn btn-primary" onClick={openCreate}><Plus size={16} /> Thêm đề thi thử{typeof gradeFilter === 'number' && gradeFilter > 0 ? ` lớp ${gradeFilter}` : ''}</button>
+        <button className="btn btn-primary" onClick={() => openCreate()}><Plus size={16} /> Thêm đề thi thử{filter !== 'all' && filter !== 'none' ? ` ${catLabel(filter).replace('Lớp', 'lớp')}` : ''}</button>
       </div>
-      {exams.length === 0 ? (
+      <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 16 }}>
+        {chips.map(([c, label, n]) => (
+          <button key={c} onClick={() => setFilter(c)}
+            className={`btn btn-sm ${filter === c ? 'btn-primary' : 'btn-ghost'}`} style={{ borderRadius: 999 }}>
+            {label}{c === 'all' ? '' : ` · ${n}`}
+          </button>
+        ))}
+      </div>
+      {isGradeView ? gradeView() : exams.length === 0 ? (
         <div className="card" style={{ textAlign: 'center', color: '#999', padding: '2.5rem' }}>Chưa có đề thi thử nào. Bấm “Thêm đề thi thử” để tạo.</div>
-      ) : (
-        <>
-          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 16 }}>
-            {gradeChips.map(([g, label, n]) => (
-              <button key={String(g)} onClick={() => setGradeFilter(g)}
-                className={`btn btn-sm ${gradeFilter === g ? 'btn-primary' : 'btn-ghost'}`} style={{ borderRadius: 999 }}>
-                {label}{g === 'all' ? '' : ` · ${n}`}
-              </button>
-            ))}
-          </div>
-          {visibleSections.length === 0 ? (
-            <div className="card" style={{ textAlign: 'center', color: '#999', padding: '2rem' }}>
-              Chưa có đề nào cho {gradeFilter === 0 ? 'mọi khối' : `lớp ${gradeFilter}`}. Bấm “Thêm đề thi thử” để tạo.
-            </div>
-          ) : visibleSections.map(([g, list]) => (
-            <section key={g} style={{ marginBottom: 22 }}>
-              <h3 style={{ margin: '0 0 10px', fontSize: '1.02rem', fontWeight: 800, color: '#2E7D32', display: 'flex', alignItems: 'center', gap: 8 }}>
-                {g ? `Lớp ${g}` : 'Mọi khối'}
-                <span style={{ fontSize: '0.8rem', fontWeight: 600, color: '#888' }}>{list.length} đề</span>
-              </h3>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(300px, 100%), 1fr))', gap: 14 }}>
-                {list.map((e) => (
-                <div key={e.id} className="card" style={{ padding: '1rem 1.1rem', opacity: e.active ? 1 : 0.6, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                  <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
-                    <div style={{ flex: 1, minWidth: 0, fontWeight: 800, fontSize: '1rem', color: '#1A1A2E' }}>{e.title}</div>
-                    <span className="badge badge-blue">{e.grade ? `Lớp ${e.grade}` : 'Mọi khối'}</span>
-                    {!e.active && <span className="badge badge-gray">Đang ẩn</span>}
-                  </div>
-                  {e.description && <div style={{ fontSize: '0.82rem', color: '#777', lineHeight: 1.5 }}>{e.description}</div>}
-                  <div style={{ fontSize: '0.78rem', color: '#6A1B9A', fontWeight: 600 }}>{partSummary(e)}</div>
-                  <div style={{ fontSize: '0.78rem', color: '#888' }}>
-                    Thang {e.max_score} điểm{e.time_limit_minutes ? ` · ${e.time_limit_minutes} phút` : ''} · {e.pdf_file ? 'có đề PDF' : 'chưa có đề PDF'} · {e.answer_file ? 'có đáp án' : 'chưa có đáp án'}
-                  </div>
-                  <div style={{ fontSize: '0.82rem', fontWeight: 700, color: '#1565C0' }}>{e.attempt_count || 0} bài làm</div>
-                  <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-                    <a className="btn btn-ghost btn-sm" href={`/thi-thu/${e.id}`} target="_blank" rel="noreferrer"><Eye size={13} /> Xem trang thi</a>
-                    <span style={{ flex: 1 }} />
-                    <button className="btn btn-ghost btn-sm btn-icon" title={e.active ? 'Ẩn khỏi trang chủ' : 'Hiện trên trang chủ'} onClick={() => toggleActive(e)}>{e.active ? <EyeOff size={14} /> : <Eye size={14} />}</button>
-                    <button className="btn btn-ghost btn-sm btn-icon" title="Sửa" onClick={() => openEdit(e)}><Edit size={14} /></button>
-                    <button className="btn btn-ghost btn-sm btn-icon" title="Xóa" style={{ color: '#C62828' }} onClick={() => remove(e)}><Trash2 size={14} /></button>
-                  </div>
-                </div>
-                ))}
-              </div>
-            </section>
-          ))}
-        </>
-      )}
+      ) : visible.length === 0 ? (
+        <div className="card" style={{ textAlign: 'center', color: '#999', padding: '2rem' }}>
+          Chưa có đề {catLabel(filter)} nào. Bấm “Thêm đề thi thử” để tạo.
+        </div>
+      ) : visible.map((c) => (
+        <section key={c} style={{ marginBottom: 22 }}>
+          {groupTitle(catLabel(c), (byCat.get(c) || []).length)}
+          {grid(byCat.get(c) || [])}
+        </section>
+      ))}
 
       <Modal open={modal} onClose={() => setModal(false)} title={editing ? 'Sửa đề thi thử' : 'Thêm đề thi thử'} size="xl"
         footer={<>
@@ -355,12 +434,37 @@ function ExamsTab({ exams, reload }: { exams: any[]; reload: () => void }) {
           <input className="input" placeholder="vd: Đề thi thử vào 10 — Toán — Số 1" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
         </div>
         <div className="form-group">
-          <label className="label">Dành cho khối lớp</label>
-          <select className="input" value={form.grade} onChange={(e) => setForm({ ...form, grade: e.target.value })}>
-            <option value="">Mọi khối lớp</option>
-            {GRADE_OPTIONS.map((g) => <option key={g} value={g}>Lớp {g}</option>)}
-          </select>
-          <div style={{ fontSize: '0.72rem', color: '#888', marginTop: 4 }}>Khách chọn khối lớp khi điền thông tin → chỉ thấy đề của khối đó (và đề “Mọi khối lớp”).</div>
+          <label className="label">Đề thuộc</label>
+          <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
+            <select className="input" value={form.track} onChange={(e) => {
+              const track = e.target.value;
+              setForm({ ...form, track, section_id: track ? '' : form.section_id, exam_type: track === 'hsa' && !editing ? 'hsa' : form.exam_type });
+            }}>
+              <option value="">Thi thử theo lớp</option>
+              <option value="tsa">TSA — Đánh giá tư duy (Bách khoa)</option>
+              <option value="hsa">HSA — Đánh giá năng lực (ĐHQG HN)</option>
+            </select>
+            {!form.track && (
+              <select className="input" value={form.grade} onChange={(e) => setForm({ ...form, grade: e.target.value, section_id: '' })}>
+                <option value="">Mọi khối lớp</option>
+                {GRADE_OPTIONS.map((g) => <option key={g} value={g}>Lớp {g}</option>)}
+              </select>
+            )}
+            {!form.track && form.grade && (
+              <select className="input" value={form.section_id} onChange={(e) => setForm({ ...form, section_id: e.target.value })}>
+                <option value="">Chưa phân mục</option>
+                {sectionsOf(form.grade).map((x) => <option key={x.id} value={x.id}>{x.name}</option>)}
+              </select>
+            )}
+          </div>
+          <div style={{ fontSize: '0.72rem', color: '#888', marginTop: 4 }}>
+            {form.track ? 'Đề hiện ở mục “' + form.track.toUpperCase() + '” trên trang Thi thử (không theo lớp).'
+              : 'Khách chọn lớp → thấy đề của lớp đó, chia theo đề mục (Giữa kì I, Cuối kì I…); đề “Mọi khối lớp” hiện ở mọi lớp.'}
+          </div>
+        </div>
+        <div className="form-group">
+          <label className="label">Link video chữa đề (YouTube) — khách xem được sau khi nộp bài</label>
+          <input className="input" placeholder="https://youtube.com/watch?v=..." value={form.solution_video_url} onChange={(e) => setForm({ ...form, solution_video_url: e.target.value })} />
         </div>
         <div className="form-group">
           <label className="label">Mô tả (hiện cho khách)</label>
@@ -480,7 +584,7 @@ export default function MockExamManagement() {
 
 // Các ô admin tự thêm (extra_info) → { 'Tên ô': giá trị }
 function extraInfoOf(a: any): Record<string, string> {
-  let list: any[] = [];
+  let list: any[];
   try { list = Array.isArray(a?.extra_info) ? a.extra_info : (a?.extra_info ? JSON.parse(a.extra_info) : []); } catch { list = []; }
   return Object.fromEntries(list.filter((x) => x && x.label).map((x) => [x.label, String(x.value ?? '')]));
 }

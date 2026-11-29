@@ -90,7 +90,8 @@ router.get('/settings', (req, res) => {
   const db = getDb();
   const rows = db.prepare('SELECT key,value FROM site_settings').all();
   const obj = {};
-  rows.forEach(r => { obj[r.key] = r.value; });
+  // Không bao giờ trả khóa ký đăng nhập (lưu ở đây khi .env chưa đặt JWT_SECRET) và cờ nội bộ
+  rows.forEach(r => { if (r.key !== 'jwt_secret' && !r.key.startsWith('mock_')) obj[r.key] = r.value; });
   res.json(obj);
 });
 

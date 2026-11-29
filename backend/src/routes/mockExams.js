@@ -44,10 +44,23 @@ function parseGrade(v) {
   return Number.isInteger(n) && n >= 1 && n <= 12 ? n : null;
 }
 
+// Loại đề: 'tsa' / 'hsa' (thi đánh giá tư duy / năng lực — không theo lớp), khác → null (đề theo lớp 6–12)
+const TRACKS = ['tsa', 'hsa'];
+const parseTrack = (v) => (TRACKS.includes(String(v || '').toLowerCase()) ? String(v).toLowerCase() : null);
+// Link video chữa: chỉ nhận http(s)
+const parseVideoUrl = (v) => { const u = String(v || '').trim(); return /^https?:\/\//i.test(u) ? u.slice(0, 500) : null; };
+// Đề mục phải thuộc đúng khối của đề (đề TSA/HSA hoặc "mọi khối" thì không có đề mục)
+function parseSection(db, sectionId, grade, track) {
+  const id = parseInt(sectionId);
+  if (!id || track || !grade) return null;
+  return db.prepare('SELECT id FROM mock_sections WHERE id=? AND grade=?').get(id, grade) ? id : null;
+}
+
 // Đề gửi cho khách: KHÔNG có đáp án, không có file đáp án / ghi chú chấm / quy chuẩn nhận xét
 function publicExam(e) {
   return {
     id: e.id, title: e.title, description: e.description, max_score: e.max_score, grade: e.grade ?? null,
+    track: e.track || null, section_id: e.section_id || null,
     exam_type: e.exam_type === 'hsa' ? 'hsa' : 'thpt', time_limit_minutes: e.time_limit_minutes,
     has_pdf: !!e.pdf_file,
     parts_config: e.exam_type === 'hsa' ? null : stripAnswers(e.parts_config),
@@ -75,6 +88,11 @@ const recordSubmit = (ip) => recentByIp.set(ip, [...recentOf(ip), Date.now()]);
 // Các ô thông tin khách phải điền trước khi làm bài (admin tự chỉnh) — đặt TRƯỚC '/:id'
 publicRouter.get('/info-fields', (req, res) => {
   res.json(getFields(getDb()).filter((f) => f.enabled).map(({ key, label, type, placeholder, required }) => ({ key, label, type, placeholder, required })));
+});
+
+// Đề mục của các lớp (Giữa kì I, Cuối kì I…) — đặt TRƯỚC '/:id'
+publicRouter.get('/sections', (req, res) => {
+  res.json(getDb().prepare('SELECT id, grade, name, display_order FROM mock_sections ORDER BY grade, display_order, id').all());
 });
 
 // ?grade=9 → chỉ các đề dành cho khối 9 + đề dùng chung mọi khối (grade NULL)
@@ -145,25 +163,67 @@ publicRouter.post('/:id/attempts', (req, res, next) => {
   res.status(201).json({ id: r.lastInsertRowid, token, grading: aiGrade });
 });
 
+// Bài làm + đề của nó, chỉ khi đúng mã bí mật (trả về lúc nộp); sai → null
+function attemptByToken(id, token) {
+  const a = getDb().prepare(`
+    SELECT a.*, e.title exam_title, e.max_score, e.exam_type, e.answer_file, e.solution_video_url, e.parts_config, e.hsa_config
+    FROM mock_attempts a JOIN mock_exams e ON a.exam_id=e.id WHERE a.id=?
+  `).get(id);
+  const t = String(token || '');
+  if (!a || !t || t.length !== a.access_token.length || !crypto.timingSafeEqual(Buffer.from(t), Buffer.from(a.access_token))) return null;
+  return a;
+}
+// "Thi xong": đã nộp và không còn chờ/đang chấm → được xem đáp án, video chữa, bài chấm
+const finished = (a) => !['pending', 'grading', 'scheduled'].includes(a.grading_status);
+const gradedPageList = (a) => {
+  try { const g = a.graded_pages ? JSON.parse(a.graded_pages) : null; return g && Array.isArray(g.pages) ? g.pages.filter((p) => p && p.name) : []; } catch { return []; }
+};
+
 // Kết quả bài làm — chỉ người giữ mã bí mật (trả về lúc nộp) xem được
 publicRouter.get('/attempts/:id', (req, res) => {
-  const a = getDb().prepare(`
-    SELECT a.*, e.title exam_title, e.max_score, e.exam_type FROM mock_attempts a JOIN mock_exams e ON a.exam_id=e.id WHERE a.id=?
-  `).get(req.params.id);
-  const token = String(req.query.token || '');
-  if (!a || !token || token.length !== a.access_token.length
-    || !crypto.timingSafeEqual(Buffer.from(token), Buffer.from(a.access_token))) {
-    return res.status(404).json({ message: 'Không tìm thấy bài làm' });
-  }
+  const a = attemptByToken(req.params.id, req.query.token);
+  if (!a) return res.status(404).json({ message: 'Không tìm thấy bài làm' });
   let details = null;
   try { details = a.grading_details ? JSON.parse(a.grading_details) : null; } catch { details = null; }
+  const done = finished(a);
   res.json({
     id: a.id, exam_title: a.exam_title, exam_type: a.exam_type, max_score: a.max_score, full_name: a.full_name,
     grade: a.grade, class_name: a.class_name, school: a.school, gpa: a.gpa, parent_phone: a.parent_phone,
     extra_info: (() => { try { return a.extra_info ? JSON.parse(a.extra_info) : []; } catch { return []; } })(),
     submitted_at: a.submitted_at, grading_status: a.grading_status,
     score: a.score, feedback: a.score !== null ? a.feedback : null, grading_details: a.score !== null ? details : null,
+    // Xem lại sau khi thi xong: bài chấm (ảnh AI sửa), đáp án (file + đáp án từng câu), video chữa
+    review: done ? {
+      graded_pages: gradedPageList(a).length,
+      // Tên file để tạo link (đuôi đúng loại file → trình xem biết là PDF hay ảnh)
+      answer_file_name: a.answer_file ? `dap-an${path.extname(a.answer_file).toLowerCase() || '.pdf'}` : null,
+      solution_video_url: a.solution_video_url || null,
+      exam_type: a.exam_type === 'hsa' ? 'hsa' : 'thpt',
+      parts_config: a.exam_type === 'hsa' ? null : a.parts_config,
+      hsa_config: a.exam_type === 'hsa' ? a.hsa_config : null,
+      structured_answers: a.structured_answers,
+    } : null,
   });
+});
+
+// File đáp án của đề — chỉ người đã nộp bài (đúng mã) và đã chấm xong
+publicRouter.get('/attempts/:id/answer/:fname', (req, res) => {
+  const a = attemptByToken(req.params.id, req.query.token);
+  const f = a && finished(a) && a.answer_file ? path.join(UPLOADS, 'mock', a.answer_file) : null;
+  if (!f || !fs.existsSync(f)) return res.status(404).json({ message: 'Không có file đáp án' });
+  res.setHeader('Cache-Control', 'private, max-age=300');
+  res.sendFile(f);
+});
+
+// Ảnh bài làm đã chấm (thứ n, từ 0) — chỉ người đã nộp bài (đúng mã)
+publicRouter.get('/attempts/:id/graded/:n.jpg', (req, res) => {
+  const a = attemptByToken(req.params.id, req.query.token);
+  const p = a && finished(a) ? gradedPageList(a)[parseInt(req.params.n)] : null;
+  const name = p && path.basename(String(p.name));
+  const f = name ? path.join(UPLOADS, 'graded', name) : null;
+  if (!f || !fs.existsSync(f)) return res.status(404).json({ message: 'Không tìm thấy ảnh' });
+  res.setHeader('Cache-Control', 'private, max-age=300');
+  res.sendFile(f);
 });
 
 // ════════════════════════════════ Admin ════════════════════════════════
@@ -175,6 +235,42 @@ adminRouter.get('/info-fields', (req, res) => res.json(getFields(getDb())));
 adminRouter.put('/info-fields', (req, res) => {
   const fields = saveFields(getDb(), req.body && req.body.fields);
   res.json({ fields, message: 'Đã lưu thông tin cần điền' });
+});
+
+// ── Đề mục trong từng lớp (Giữa kì I, Cuối kì I…) — đặt TRƯỚC '/:id' ──
+adminRouter.get('/sections', (req, res) => {
+  res.json(getDb().prepare(`SELECT s.*, (SELECT COUNT(*) FROM mock_exams e WHERE e.section_id=s.id) exam_count
+    FROM mock_sections s ORDER BY s.grade, s.display_order, s.id`).all());
+});
+adminRouter.post('/sections', (req, res) => {
+  const b = req.body || {};
+  const grade = parseGrade(b.grade);
+  const name = String(b.name || '').trim().slice(0, 80);
+  if (!grade || !name) return res.status(400).json({ message: 'Cần chọn lớp và nhập tên đề mục' });
+  const db = getDb();
+  const order = (db.prepare('SELECT MAX(display_order) m FROM mock_sections WHERE grade=?').get(grade).m || 0) + 1;
+  const r = db.prepare('INSERT INTO mock_sections (grade, name, display_order) VALUES (?, ?, ?)').run(grade, name, order);
+  res.status(201).json({ id: r.lastInsertRowid });
+});
+adminRouter.put('/sections/:id', (req, res) => {
+  const db = getDb();
+  const s = db.prepare('SELECT * FROM mock_sections WHERE id=?').get(req.params.id);
+  if (!s) return res.status(404).json({ message: 'Không tìm thấy đề mục' });
+  const b = req.body || {};
+  const name = b.name !== undefined ? String(b.name).trim().slice(0, 80) : s.name;
+  if (!name) return res.status(400).json({ message: 'Tên đề mục không được trống' });
+  const order = b.display_order !== undefined ? parseInt(b.display_order) || 0 : s.display_order;
+  db.prepare('UPDATE mock_sections SET name=?, display_order=? WHERE id=?').run(name, order, s.id);
+  res.json({ message: 'Đã lưu đề mục' });
+});
+// Xoá đề mục: các đề trong mục chuyển về "Chưa phân mục" (không xoá đề)
+adminRouter.delete('/sections/:id', (req, res) => {
+  const db = getDb();
+  db.transaction(() => {
+    db.prepare('UPDATE mock_exams SET section_id=NULL WHERE section_id=?').run(req.params.id);
+    db.prepare('DELETE FROM mock_sections WHERE id=?').run(req.params.id);
+  })();
+  res.json({ message: 'Đã xoá đề mục' });
 });
 
 adminRouter.get('/', (req, res) => {
@@ -192,12 +288,16 @@ adminRouter.post('/', examFiles, (req, res) => {
   const { examType, partsJson, hsaJson, maxScore } = examConfigFromBody(b);
   const pdf = req.files?.pdf_file?.[0];
   const ans = req.files?.answer_file?.[0];
-  const r = getDb().prepare(`
-    INSERT INTO mock_exams (title,description,pdf_file,pdf_name,answer_file,answer_name,max_score,grading_note,parts_config,exam_type,hsa_config,time_limit_minutes,display_order,active,created_by,grade)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+  const db = getDb();
+  const track = parseTrack(b.track);
+  const grade = track ? null : parseGrade(b.grade);
+  const r = db.prepare(`
+    INSERT INTO mock_exams (title,description,pdf_file,pdf_name,answer_file,answer_name,max_score,grading_note,parts_config,exam_type,hsa_config,time_limit_minutes,display_order,active,created_by,grade,track,section_id,solution_video_url)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
   `).run(String(b.title).trim(), b.description || null, pdf?.filename || null, originalName(pdf), ans?.filename || null, originalName(ans),
     maxScore, b.grading_note || null, partsJson, examType, hsaJson, sanitizeTimeLimit(b.time_limit_minutes),
-    parseInt(b.display_order) || 0, b.active === '0' || b.active === 'false' ? 0 : 1, req.user.id, parseGrade(b.grade));
+    parseInt(b.display_order) || 0, b.active === '0' || b.active === 'false' ? 0 : 1, req.user.id, grade,
+    track, parseSection(db, b.section_id, grade, track), parseVideoUrl(b.solution_video_url));
   scheduleRubricGeneration(r.lastInsertRowid, ans?.filename || null, partsJson, { table: 'mock_exams', uploadDir: 'mock' });
   res.status(201).json({ id: r.lastInsertRowid });
 });
@@ -214,7 +314,13 @@ adminRouter.put('/:id', examFiles, (req, res) => {
   if (b.grading_note !== undefined) set('grading_note', b.grading_note || null);
   if (b.time_limit_minutes !== undefined) set('time_limit_minutes', sanitizeTimeLimit(b.time_limit_minutes));
   if (b.display_order !== undefined) set('display_order', parseInt(b.display_order) || 0);
-  if (b.grade !== undefined) set('grade', parseGrade(b.grade));
+  if (b.grade !== undefined || b.track !== undefined || b.section_id !== undefined) {
+    const track = b.track !== undefined ? parseTrack(b.track) : e.track;
+    const grade = track ? null : (b.grade !== undefined ? parseGrade(b.grade) : e.grade);
+    set('track', track); set('grade', grade);
+    set('section_id', parseSection(db, b.section_id !== undefined ? b.section_id : e.section_id, grade, track));
+  }
+  if (b.solution_video_url !== undefined) set('solution_video_url', parseVideoUrl(b.solution_video_url));
   if (b.active !== undefined) set('active', b.active === '0' || b.active === 'false' ? 0 : 1);
   let partsJson;
   if (b.exam_type !== undefined) {
