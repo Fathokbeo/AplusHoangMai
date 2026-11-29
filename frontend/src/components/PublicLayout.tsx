@@ -11,6 +11,7 @@ import { Phone, MapPin, Clock, Mail, LogIn } from 'lucide-react';
 const NAV = [
   { to: '/', label: 'Trang chủ' },
   { to: '/thi-thu', label: 'Thi thử' },
+  { to: '/de-cuong', label: 'Đề cương' },
 ];
 
 export default function PublicLayout({ children }: { children: ReactNode }) {
@@ -46,8 +47,8 @@ export default function PublicLayout({ children }: { children: ReactNode }) {
       }}>
         <div style={{ maxWidth: PAGE_MAX, margin: '0 auto', display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 70 }}>
           <Link to="/" style={{ display: 'flex', alignItems: 'center', gap: 10, textDecoration: 'none', minWidth: 0 }}>
-            <img src="/logo.jpg" alt="Logo" style={{ height: 44, borderRadius: 8, flexShrink: 0 }} />
-            <div style={{ minWidth: 0 }}>
+            <img src="/logo.jpg" alt="Logo" style={{ height: 44, maxWidth: 'none', borderRadius: 8, flexShrink: 0 }} />
+            <div className="hide-xs" style={{ minWidth: 0 }}>
               <div style={{ color: solid ? '#C62828' : 'white', fontWeight: 800, fontSize: '1rem', lineHeight: 1.1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>APLUS HOÀNG MAI</div>
               <div className="hide-mobile" style={{ color: solid ? '#888' : 'rgba(255,255,255,0.6)', fontSize: '0.7rem' }}>Trung Tâm Giáo Dục</div>
             </div>
@@ -81,9 +82,10 @@ export default function PublicLayout({ children }: { children: ReactNode }) {
 
           {/* Điện thoại: "Liên hệ" + Đăng nhập để ngoài (máy tính đã có ở thanh trên) */}
           <Link to="/thi-thu" className="mobile-only" style={{ color: pathname.startsWith('/thi-thu') ? '#C62828' : solid ? '#444' : 'rgba(255,255,255,0.9)', textDecoration: 'none', fontWeight: 700, fontSize: '0.88rem', padding: '6px 6px', whiteSpace: 'nowrap' }}>Thi thử</Link>
+          <Link to="/de-cuong" className="mobile-only" style={{ color: pathname.startsWith('/de-cuong') ? '#C62828' : solid ? '#444' : 'rgba(255,255,255,0.9)', textDecoration: 'none', fontWeight: 700, fontSize: '0.88rem', padding: '6px 6px', whiteSpace: 'nowrap' }}>Đề cương</Link>
           <a href="#contact" className="mobile-only" style={{ color: solid ? '#444' : 'rgba(255,255,255,0.9)', textDecoration: 'none', fontWeight: 600, fontSize: '0.88rem', padding: '6px 6px', whiteSpace: 'nowrap' }}>Liên hệ</a>
           {!user && (
-            <Link to="/login" className="btn btn-primary btn-sm mobile-only" style={{ whiteSpace: 'nowrap' }}><LogIn size={14} /> Đăng nhập</Link>
+            <Link to="/login" className="btn btn-primary btn-sm mobile-only" style={{ whiteSpace: 'nowrap' }} aria-label="Đăng nhập"><LogIn size={14} /> <span className="hide-xs">Đăng nhập</span></Link>
           )}
 
           {/* Đã đăng nhập: nút tài khoản giống trong trang học (cả máy tính lẫn điện thoại) — bấm để vào học / đăng xuất */}

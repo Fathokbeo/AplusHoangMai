@@ -316,3 +316,8 @@ a.list-row:hover { background: #FFF8F8; }
 @media (max-width: 480px) {
   .hide-mobile { display: none !important; }
 }
+
+/* Màn rất hẹp (điện thoại nhỏ): thanh trên trang công khai chỉ giữ biểu tượng ở nút Đăng nhập */
+@media (max-width: 420px) {
+  .hide-xs { display: none !important; }
+}

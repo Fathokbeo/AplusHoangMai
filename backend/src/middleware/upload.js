@@ -66,6 +66,20 @@ const uploadMockSubmission = multer({
   limits: { fileSize: 15 * 1024 * 1024, files: 12 },
 });
 
+// Đề cương: đáp án (PDF / ảnh) + video bài giảng / video bài chữa (file video) do admin / giáo viên tải lên
+const OUTLINE_ANSWER_TYPES = ['application/pdf', 'image/jpeg', 'image/png', 'image/jpg', 'image/webp'];
+const uploadOutline = multer({
+  storage: createStorage('outlines'),
+  fileFilter: (req, file, cb) => {
+    if (file.fieldname === 'answer_files') {
+      if (OUTLINE_ANSWER_TYPES.includes(file.mimetype)) cb(null, true);
+      else cb(new Error('Đáp án chỉ nhận file PDF hoặc ảnh'));
+    } else if (file.mimetype.startsWith('video/')) cb(null, true);
+    else cb(new Error('Chỉ chấp nhận file video'));
+  },
+  limits: { fileSize: 500 * 1024 * 1024, files: 12 },
+});
+
 const uploadVideo = multer({
   storage: createStorage('videos'),
   fileFilter: (req, file, cb) => {
@@ -143,4 +157,4 @@ const uploadContent = {
   'activities': makeImageUpload('activities'),
 };
 
-module.exports = { uploadAd, uploadHomework, uploadSubmission, uploadVideo, uploadCourseThumbnail, uploadContent, uploadLessonFile, uploadAssistantPhoto, uploadStudentAvatar, uploadMockExam, uploadMockSubmission };
+module.exports = { uploadAd, uploadHomework, uploadSubmission, uploadVideo, uploadCourseThumbnail, uploadContent, uploadLessonFile, uploadAssistantPhoto, uploadStudentAvatar, uploadMockExam, uploadMockSubmission, uploadOutline };

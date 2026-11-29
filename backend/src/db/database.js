@@ -550,6 +550,31 @@ function initSchema() {
     );
   `);
 
+  // Đề cương ôn tập (mục "Đề cương" cạnh "Thi thử"): chia theo lớp 6–12 + đề mục của lớp (dùng chung
+  // mock_sections với Thi thử). Admin / giáo viên soạn; học sinh và khách vãng lai đều xem được.
+  //  - lecture_video / solution_video: tên file trong uploads/outlines (type 'local') hoặc link http(s) (type 'link')
+  //  - answer_files: JSON [{ file, name }] — file đáp án PDF / ảnh trong uploads/outlines; answer_url: link đáp án
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS outlines (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      grade INTEGER NOT NULL,
+      section_id INTEGER,
+      title TEXT NOT NULL,
+      content TEXT,
+      lecture_video TEXT,
+      lecture_video_type TEXT,
+      answer_files TEXT,
+      answer_url TEXT,
+      solution_video TEXT,
+      solution_video_type TEXT,
+      display_order INTEGER DEFAULT 0,
+      active INTEGER DEFAULT 1,
+      created_by INTEGER,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+      updated_at DATETIME
+    );
+  `);
+
   // Gộp "Kinh nghiệm & Thành tích" vào "Các hoạt động" (chạy 1 lần): chép từng mục sang bảng activities,
   // ảnh được CHÉP (không di chuyển) sang uploads/activities. Bảng achievements giữ nguyên làm bản lưu.
   const migrated = db.prepare("SELECT value FROM site_settings WHERE key='migrated_achievements_to_activities'").get();

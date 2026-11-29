@@ -2,7 +2,7 @@ import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../../lib/api';
 import { useAuth } from '../../contexts/AuthContext';
-import { Users, BookOpen, School, GraduationCap, ClipboardList, FileCheck, ChevronRight, ClipboardCheck, Sparkles, Image, UserCog, LayoutTemplate, Phone, Trophy, Bot } from 'lucide-react';
+import { Users, BookOpen, School, GraduationCap, ClipboardList, FileCheck, ChevronRight, ClipboardCheck, Sparkles, Image, UserCog, LayoutTemplate, Phone, Trophy, Bot, BookMarked } from 'lucide-react';
 import TeachingOverview from '../../components/TeachingOverview';
 import { greeting, todayLabel, SectionHeader, EmptyState } from '../../components/overviewUi';
 
@@ -12,6 +12,7 @@ const QUICK_ACTIONS = [
   { to: '/admin/courses', label: 'Khóa học', icon: BookOpen, color: '#2E7D32', bg: '#E8F5E9' },
   { to: '/admin/classes', label: 'Lớp học', icon: School, color: '#E65100', bg: '#FFF3E0' },
   { to: '/admin/mock-exams', label: 'Thi thử (đề & bài làm)', icon: ClipboardCheck, color: '#1565C0', bg: '#E3F2FD' },
+  { to: '/admin/outlines', label: 'Đề cương (bài giảng & đáp án)', icon: BookMarked, color: '#AD1457', bg: '#FCE4EC' },
   { to: '/admin/content?tab=activities', label: 'Các hoạt động', icon: Sparkles, color: '#6A1B9A', bg: '#F3E5F5' },
   { to: '/admin/content?tab=featured-students', label: 'Học sinh tiêu biểu', icon: Trophy, color: '#C62828', bg: '#FFEBEE' },
   { to: '/admin/content?tab=staff', label: 'Giáo viên & Trợ giảng', icon: UserCog, color: '#1565C0', bg: '#E3F2FD' },

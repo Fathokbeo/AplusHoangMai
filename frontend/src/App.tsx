@@ -8,6 +8,7 @@ import Login from './pages/Login';
 import Home from './pages/Home';
 import CourseDetail from './pages/public/CourseDetail';
 import MockExamTake, { MockExamList } from './pages/public/MockExam';
+import OutlineDetail, { OutlineList, StudentOutlines, StudentOutlineDetail } from './pages/public/Outline';
 
 import AdminOverview from './pages/admin/AdminOverview';
 import UserManagement from './pages/admin/UserManagement';
@@ -25,6 +26,7 @@ import ClassDetail from './pages/teacher/ClassDetail';
 import HomeworkDetail from './pages/teacher/HomeworkDetail';
 import StudentManagement from './pages/teacher/StudentManagement';
 import AssistantManagement from './pages/teacher/AssistantManagement';
+import OutlineManagement from './pages/teacher/OutlineManagement';
 
 import StudentDashboard from './pages/student/StudentDashboard';
 import StudentOverview from './pages/student/StudentOverview';
@@ -61,6 +63,9 @@ function AppRoutes() {
       {/* Thi thử cho khách vãng lai (không cần đăng nhập) */}
       <Route path="/thi-thu" element={<MockExamList />} />
       <Route path="/thi-thu/:id" element={<MockExamTake />} />
+      {/* Đề cương ôn tập: khách vãng lai xem được (không cần đăng nhập) */}
+      <Route path="/de-cuong" element={<OutlineList />} />
+      <Route path="/de-cuong/:id" element={<OutlineDetail />} />
       <Route path="/login" element={user ? <Navigate to={`/${user.role}/overview`} replace /> : <Login />} />
 
       {/* Admin */}
@@ -72,6 +77,7 @@ function AppRoutes() {
         <Route path="courses/:courseId" element={<AdminCourseDetail />} />
         <Route path="classes" element={<ClassManagement />} />
         <Route path="mock-exams" element={<MockExamManagement />} />
+        <Route path="outlines" element={<OutlineManagement />} />
         <Route path="content" element={<SiteContent />} />
         <Route path="ai" element={<AiKeys />} />
         {/* Quảng cáo đã gộp vào Nội dung trang */}
@@ -87,6 +93,7 @@ function AppRoutes() {
         <Route path="homework/:id" element={<HomeworkDetail />} />
         <Route path="students" element={<StudentManagement />} />
         <Route path="assistants" element={<AssistantManagement />} />
+        <Route path="outlines" element={<OutlineManagement />} />
       </Route>
 
       {/* Student */}
@@ -97,6 +104,8 @@ function AppRoutes() {
         {/* Trang "Lớp học của tôi" đã gộp vào "Khóa học của tôi" */}
         <Route path="classes" element={<Navigate to="/student" replace />} />
         <Route path="classes/:id" element={<StudentClassDetail />} />
+        <Route path="outlines" element={<StudentOutlines />} />
+        <Route path="outlines/:id" element={<StudentOutlineDetail />} />
       </Route>
 
       <Route path="*" element={<Navigate to="/" replace />} />

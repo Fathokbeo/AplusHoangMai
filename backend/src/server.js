@@ -40,6 +40,10 @@ app.use('/api/auth', require('./routes/auth'));
 // Thi thử: phần công khai (khách vãng lai) + phần quản lý của admin — đặt trước /api/public và /api/admin
 const mockExams = require('./routes/mockExams');
 app.use('/api/public/mock-exams', mockExams.publicRouter);
+// Đề cương: phần công khai (khách + học sinh xem) + phần soạn của admin / giáo viên — đặt trước /api/public và /api/teacher
+const outlines = require('./routes/outlines');
+app.use('/api/public/outlines', outlines.publicRouter);
+app.use('/api/teacher/outlines', outlines.manageRouter);
 app.use('/api/public', require('./routes/public'));
 app.use('/api/admin/mock-exams', mockExams.adminRouter);
 app.use('/api/admin/content', require('./routes/content'));  // trước /api/admin

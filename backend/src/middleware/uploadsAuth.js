@@ -6,10 +6,23 @@ const { userFromRequest } = require('../services/security');
 const PUBLIC_DIRS = new Set(['ads', 'courses', 'featured_students', 'staff', 'featured_courses', 'achievements', 'activities', 'avatars']);
 
 // Thư mục cần đăng nhập + đúng quyền: đề bài, đáp án, bài nộp, video và tài liệu bài giảng, ảnh trợ giảng.
-const PROTECTED_DIRS = new Set(['homework', 'submissions', 'videos', 'lessons', 'assistants', 'mock', 'mock_submissions', 'graded']);
+// outlines: file của Đề cương — khách xem được khi đề cương đang hiện (xem isPublicOutlineFile).
+const PROTECTED_DIRS = new Set(['homework', 'submissions', 'videos', 'lessons', 'assistants', 'mock', 'mock_submissions', 'graded', 'outlines']);
 
 // Chặn ký tự đại diện của LIKE để tên file do người dùng gửi lên không khớp nhầm sang bản ghi khác.
 const likeSafe = (s) => s.replace(/[\\%_]/g, (m) => '\\' + m);
+
+// File thuộc một đề cương ĐANG HIỆN (video bài giảng / video chữa / đáp án) → ai cũng xem được, kể cả khách.
+// Đề cương đang ẩn: chỉ admin / giáo viên xem qua link file.
+const OUTLINE_FILE_SQL = `
+  SELECT active FROM outlines
+  WHERE (lecture_video=? AND lecture_video_type='local') OR (solution_video=? AND solution_video_type='local')
+     OR answer_files LIKE ? ESCAPE '\\'
+  ORDER BY active DESC LIMIT 1`;
+function findOutlineFile(db, file) {
+  return db.prepare(OUTLINE_FILE_SQL).get(file, file, `%"${likeSafe(file)}"%`);
+}
+const isPublicOutlineFile = (db, file) => !!findOutlineFile(db, file)?.active;
 
 function canAccessClass(db, user, classId) {
   if (user.role === 'admin') return true;
@@ -26,6 +39,12 @@ function checkFileAccess(db, user, dir, file) {
   // Thi thử: file đề / đáp án / bài làm của khách chỉ admin xem qua link file.
   // (Khách làm bài xem đề qua API riêng /api/public/mock-exams/:id/pdf — không bao giờ lộ file đáp án.)
   if (dir === 'mock' || dir === 'mock_submissions') return verdict(user.role === 'admin');
+
+  // Đề cương (đến đây là đề cương đang ẩn, hoặc file không thuộc đề cương nào)
+  if (dir === 'outlines') {
+    if (!findOutlineFile(db, file)) return 'notfound';
+    return verdict(user.role === 'admin' || user.role === 'teacher');
+  }
 
   if (dir === 'homework') {
     const hw = db.prepare('SELECT class_id,answer_file,answer_visible_date FROM homework WHERE pdf_file=? OR answer_file=?').get(file, file);
@@ -95,6 +114,8 @@ function uploadsAuth(req, res, next) {
 
   if (PUBLIC_DIRS.has(dir)) return next();
   if (!PROTECTED_DIRS.has(dir)) return res.status(404).json({ message: 'Không tìm thấy file' });
+  // Đề cương đang hiện: khách vãng lai cũng mở được video / đáp án
+  if (dir === 'outlines' && isPublicOutlineFile(getDb(), file)) return next();
 
   const user = userFromRequest(req);
   if (!user) return res.status(401).json({ message: 'Cần đăng nhập để xem file này' });
