@@ -164,24 +164,23 @@ function gradeHsaSubmission(db, K, sub, submissionId) {
 
 // ── LỊCH CHẤM GOM (tiết kiệm lượt gọi/ngày) ────────────────────────────────────────────────
 // GRADING_SCHEDULE=daily (mặc định): bài nộp cần AI KHÔNG chấm ngay mà chờ ('scheduled'), rồi được gom
-// theo bài tập, mỗi lượt gọi chấm GRADING_GROUP_SIZE học sinh (mặc định 3), vào:
-//   • mỗi tối GRADING_DAILY_TIME (mặc định 21:30, giờ Việt Nam) — chấm mọi bài đang chờ;
+// theo bài tập, mỗi lượt gọi chấm GRADING_GROUP_SIZE học sinh (mặc định 3), vào các MỐC CHẤM (giờ Việt Nam):
+//   • Thứ 2 – Thứ 7: 1 lần lúc GRADING_WEEKDAY_TIME (mặc định 18:20, trước giờ học tối), ngày theo
+//     GRADING_WEEKDAY_DAYS (mặc định "1-6");
+//   • Chủ nhật: mỗi GRADING_SUNDAY_EVERY_MIN phút (mặc định 30) trong GRADING_SUNDAY_HOURS (mặc định 07:00-21:30);
 //   • GRADING_PREDUE_MINUTES (mặc định 60) phút trước hạn nộp của từng bài tập — để học sinh nộp sớm biết
 //     điểm và còn kịp nộp lại.
-// Server ngủ đúng giờ (Render gói free) → lúc thức dậy chấm bù ngay. GRADING_SCHEDULE=immediate: chấm ngay
+// Server ngủ đúng mốc (Render gói free) → lúc thức dậy thấy mốc gần nhất chưa chạy thì chấm bù ngay (kể cả mốc của
+// hôm trước), nên bài không bao giờ nằm chờ quá 1 lần thức dậy. GRADING_SCHEDULE=immediate: chấm ngay
 // từng bài như trước. Ngoại lệ luôn chấm ngay: giáo viên bấm "chấm lại", bài thi thử của khách, bài chỉ có
 // phần máy tự chấm (không cần AI).
 const VN_TZ = 'Asia/Ho_Chi_Minh';
 const scheduleMode = () => (String(process.env.GRADING_SCHEDULE || 'daily').toLowerCase() === 'immediate' ? 'immediate' : 'daily');
 const groupSize = () => Math.max(1, Math.min(5, Number(process.env.GRADING_GROUP_SIZE) || 3));
 // Đợt ƯU TIÊN (bài đến hạn hôm nay / trước hạn nộp / nộp hộ / bấm chấm lại): số bài mỗi lượt gọi tự chia theo số
-// key đang có (xem runScheduledGrading) → có điểm nhanh nhất. Đợt thường (21:30) giữ GRADING_GROUP_SIZE, chạy theo lô.
+// key đang có (xem runScheduledGrading) → có điểm nhanh nhất. Đợt thường (mốc chấm) giữ GRADING_GROUP_SIZE, chạy theo lô.
 let priorityActive = 0; // số đợt ưu tiên đang chạy — đợt thường tạm nhường khi > 0
 const predueMinutes = () => (Number(process.env.GRADING_PREDUE_MINUTES) >= 0 ? Number(process.env.GRADING_PREDUE_MINUTES) : 60);
-function dailyTime() {
-  const m = String(process.env.GRADING_DAILY_TIME || '21:30').match(/^(\d{1,2}):(\d{2})$/);
-  return m ? { h: Number(m[1]), m: Number(m[2]) } : { h: 21, m: 30 };
-}
 // Giờ Việt Nam hiện tại: { date: 'YYYY-MM-DD', minutes: phút trong ngày }
 function vnNow(t = Date.now()) {
   const parts = Object.fromEntries(new Intl.DateTimeFormat('en-CA', { timeZone: VN_TZ, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', weekday: 'short', hourCycle: 'h23' })
@@ -223,27 +222,60 @@ function dueToday(dueDate, t = Date.now()) {
   const d = dueDate ? Date.parse(dueDate) : NaN;
   return Number.isFinite(d) && vnNow(d).date === vnNow(t).date;
 }
-// Thời điểm (ms) của lần chấm 21:30 sắp tới
-function nextDailyRunAt(t = Date.now()) {
-  const { h, m } = dailyTime();
-  const now = vnNow(t);
-  const offset = (h * 60 + m - now.minutes) * 60_000;
-  const base = t - (new Date(t).getSeconds() * 1000 + new Date(t).getMilliseconds());
-  return offset > 0 ? base + offset : base + offset + 24 * 3600_000;
+// ── Mốc chấm gom. Việt Nam luôn UTC+7 (không đổi giờ) → tính thẳng bằng ms, không cần Intl.
+const VN_OFFSET_MS = 7 * 3600_000;
+const DAY_MS = 24 * 3600_000;
+const vnDayStart = (t) => Math.floor((t + VN_OFFSET_MS) / DAY_MS) * DAY_MS - VN_OFFSET_MS; // 00:00 giờ VN của ngày chứa t
+function parseHM(text, fallback) {
+  const m = String(text || '').match(/^(\d{1,2}):(\d{2})$/);
+  return m ? Number(m[1]) * 60 + Number(m[2]) : fallback;
 }
+// Các mốc chấm (phút trong ngày) của 1 thứ trong tuần (0 = Chủ nhật)
+function slotMinutes(weekday) {
+  if (weekday === 0) {
+    const r = parseRange(process.env.GRADING_SUNDAY_HOURS || '07:00-21:30');
+    const every = Math.max(5, Number(process.env.GRADING_SUNDAY_EVERY_MIN) || 30);
+    const out = [];
+    if (r) for (let m = r.start; m <= r.end; m += every) out.push(m);
+    return out;
+  }
+  if (!parseDays(process.env.GRADING_WEEKDAY_DAYS || '1-6').has(weekday)) return [];
+  return [parseHM(process.env.GRADING_WEEKDAY_TIME, 18 * 60 + 20)];
+}
+function slotsOn(dayStart) {
+  const weekday = new Date(dayStart + VN_OFFSET_MS).getUTCDay();
+  return slotMinutes(weekday).map((m) => dayStart + m * 60_000);
+}
+// Mốc chấm gần nhất đã qua (≤ t) trong 8 ngày gần đây; null nếu không có
+function lastSlotAt(t = Date.now()) {
+  for (let d = 0; d <= 8; d++) {
+    const past = slotsOn(vnDayStart(t) - d * DAY_MS).filter((s) => s <= t);
+    if (past.length) return Math.max(...past);
+  }
+  return null;
+}
+// Mốc chấm sắp tới (> t)
+function nextSlotAt(t = Date.now()) {
+  for (let d = 0; d <= 8; d++) {
+    const ahead = slotsOn(vnDayStart(t) + d * DAY_MS).filter((s) => s > t);
+    if (ahead.length) return Math.min(...ahead);
+  }
+  return t + DAY_MS;
+}
+const fmtSlot = (t) => new Date(t).toLocaleString('vi-VN', { timeZone: VN_TZ, hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
 // Lần chấm gom sắp tới của 1 bài tập (để hiện "Chờ chấm lúc ..."): đợt chấm sớm đã hẹn (nộp hộ / chấm lại /
-// giờ trung tâm) → hoặc sớm hơn giữa 21:30 và (hạn nộp − 60 phút)
+// giờ trung tâm) → hoặc sớm hơn giữa mốc chấm sắp tới và (hạn nộp − 60 phút)
 function nextGradingAt(dueDate, homeworkId = null) {
   const soon = homeworkId != null ? soonRuns.get(Number(homeworkId)) : null;
   if (soon) return soon.at;
   if (inCenterHours() && dueToday(dueDate)) return Date.now() + centerDelayMs();
-  const daily = nextDailyRunAt();
+  const daily = nextSlotAt();
   const due = dueDate ? Date.parse(dueDate) : NaN;
   const pre = Number.isFinite(due) ? due - predueMinutes() * 60_000 : NaN;
   return Number.isFinite(pre) && pre > Date.now() && pre < daily ? pre : daily;
 }
 
-// Giáo viên NỘP HỘ (thường cả lớp 1 lúc, cần điểm sớm để gửi nhận xét) → không chờ 21:30: đợi vài phút
+// Giáo viên NỘP HỘ (thường cả lớp 1 lúc, cần điểm sớm để gửi nhận xét) → không chờ mốc chấm: đợi vài phút
 // sau lần nộp hộ cuối của bài tập đó (gom đủ cả loạt) rồi chấm gom luôn.
 const teacherDelayMs = () => (Number(process.env.GRADING_TEACHER_DELAY_MIN) >= 0 ? Number(process.env.GRADING_TEACHER_DELAY_MIN) : 2) * 60_000;
 const soonRuns = new Map(); // id bài tập → { at, first, maxWait, realtime, reason }
@@ -464,7 +496,8 @@ async function gradeRecord(kind, submissionId, { force = false } = {}) {
   }
   console.log(`[grading-queue] #${submissionId} det=${ctx.det.score} pendingAi=[${ctx.det.pendingAi}] aiKeyless=[${ctx.det.aiKeyless}] needAi=${ctx.needAi}`);
 
-  // Cần AI + đang chạy lịch chấm gom → chờ tới đợt chấm (21:30 / trước hạn nộp), không tốn lượt gọi ngay
+  // Cần AI + đang chạy lịch chấm gom → chờ tới đợt chấm (mốc chấm / trước hạn nộp), không tốn lượt gọi ngay.
+  // Bài thi thử (kind 'mock', của học sinh hay khách) KHÔNG qua đây: luôn chấm ngay.
   if (ctx.needAi && kind === 'hw' && !force && scheduleMode() === 'daily') {
     db.prepare(`UPDATE ${K.table} SET grading_status='scheduled' WHERE id=?`).run(submissionId);
     if (sub.submitted_by) {
@@ -510,7 +543,7 @@ async function gradeRecord(kind, submissionId, { force = false } = {}) {
 }
 
 // ── Chạy 1 đợt chấm gom: các bài đang chờ (của 1 bài tập hoặc tất cả) → nhóm theo bài tập → chấm ──
-// Nhiều đợt có thể chạy cùng lúc (mỗi bài tập 1 đợt + đợt chung 21:30); mỗi bài nộp được "nhận" (scheduled →
+// Nhiều đợt có thể chạy cùng lúc (mỗi bài tập 1 đợt + đợt chung theo mốc chấm); mỗi bài nộp được "nhận" (scheduled →
 // grading) trước khi chấm nên không bao giờ bị 2 đợt chấm trùng.
 const runningRuns = new Set(); // 'all' | 'hw:<id>'
 const isRunning = (key) => runningRuns.has(key);
@@ -570,7 +603,7 @@ async function runScheduledGrading({ homeworkId = null, reason = '', realtime = 
     // Số bài mỗi lượt gọi:
     //  • đợt ƯU TIÊN: chia đều số bài cho số chỗ đang có → nhiều key thì mỗi lượt ít bài (có thể 1 bài/lượt),
     //    ít key thì gộp nhiều hơn; tối đa GRADING_FAST_GROUP_MAX (mặc định 3 — mức đã đo vẫn chấm chuẩn);
-    //  • đợt THƯỜNG (21:30): giữ GRADING_GROUP_SIZE (mặc định 3) để tiết kiệm lượt gọi.
+    //  • đợt THƯỜNG (gọi Batch, khi có): giữ GRADING_GROUP_SIZE (mặc định 3) để tiết kiệm lượt gọi.
     const fastMax = Math.max(1, Math.min(5, Number(process.env.GRADING_FAST_GROUP_MAX) || 3));
     const n = fast ? Math.max(1, Math.min(fastMax, Math.ceil(items.length / slots))) : groupSize();
     groups.forEach((list) => { for (let i = 0; i < list.length; i += n) chunks.push(list.slice(i, i + n)); });
@@ -588,7 +621,7 @@ async function runScheduledGrading({ homeworkId = null, reason = '', realtime = 
           gradingNote: first.sub.grading_note,
           partsConfig: first.ctx.cfg || first.sub.parts_config,
           scope: first.ctx.scope,
-          realtime, // chấm gấp (nộp hộ / chấm lại / giờ trung tâm) → gọi thường; đợt 21:30 → Batch nếu có (rẻ 50%)
+          realtime, // chấm gấp (mốc chấm / nộp hộ / chấm lại / giờ trung tâm) → gọi thường; đợt khác → Batch nếu có (rẻ 50%)
           models: modelsForRun(chunk.every((it) => pastPreciseWait('hw', it.id, fast))),
           lessons: lessonsFor(db, first.sub.hw_id),
           // Lỗi hay gặp tính lại trước MỖI nhóm: nhóm sau được hưởng thống kê từ các nhóm đã chấm xong
@@ -655,8 +688,6 @@ async function scheduleTick() {
       }
     }
     if (scheduleMode() !== 'daily') return;
-    const vn = vnNow(now);
-    const { h, m } = dailyTime();
     // 1) Giờ hoạt động của trung tâm: bài đến hạn HÔM NAY còn chờ → chấm luôn (ưu tiên, gọi nhanh)
     if (inCenterHours(now)) {
       db.prepare(`SELECT DISTINCT h.id, h.due_date FROM homework h JOIN submissions s ON s.homework_id=h.id
@@ -667,10 +698,16 @@ async function scheduleTick() {
           queueSoon(r.id, centerDelayMs(), { realtime: true, reason: `giờ trung tâm — bài #${r.id} đến hạn hôm nay`, maxWaitMs: centerMaxWaitMs() });
         });
     }
-    // 2) Mỗi tối 21:30 (chạy bù nếu server ngủ đúng giờ)
-    if (vn.minutes >= h * 60 + m && !ranBefore(db, `daily:${vn.date}`) && !isRunning('all')) {
-      markRan(db, `daily:${vn.date}`);
-      launch({ reason: `hằng ngày ${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}` });
+    // 2) Mốc chấm (T2–T7 18:20, Chủ nhật mỗi 30 phút): mốc gần nhất đã qua mà chưa chạy → chấm (chạy bù nếu server
+    //    ngủ đúng mốc, kể cả mốc hôm trước). Gọi thường, KHÔNG dùng Batch: lô Batch có thể chờ hàng giờ, server
+    //    gói free ngủ giữa chừng là mất cả đợt, còn mốc chấm cần có điểm trước giờ học.
+    const slot = lastSlotAt(now);
+    if (slot != null && !isRunning('all')) {
+      const key = `slot:${new Date(slot).toISOString()}`;
+      if (!ranBefore(db, key)) {
+        markRan(db, key);
+        launch({ reason: `mốc chấm ${fmtSlot(slot)}`, realtime: true });
+      }
     }
     // 3) Trước hạn nộp N phút: chấm riêng các bài đang chờ của bài tập đó
     const dues = db.prepare(`SELECT DISTINCT h.id, h.due_date FROM homework h JOIN submissions s ON s.homework_id=h.id
@@ -707,6 +744,12 @@ function recoverOrphans() {
     const reset = db.prepare(`UPDATE ${K.table} SET grading_status='pending', grading_attempts=MAX(0, COALESCE(grading_attempts,0)-1)
       WHERE id=? AND grading_status='grading'`);
     orphans.forEach((r) => reset.run(r.id));
+    // Bài tập (hw) chấm gom: đợt chấm bị cắt ngang → hẹn chạy lại sau ~1,5 phút (lúc đó bài đã về 'scheduled'),
+    // không bắt chờ tới mốc chấm hôm sau
+    if (kind === 'hw' && scheduleMode() === 'daily') {
+      scheduledRetryAt = scheduledRetryAt ? Math.min(scheduledRetryAt, Date.now() + 90_000) : Date.now() + 90_000;
+      scheduledRetryFast = true;
+    }
     console.warn(`[grading-queue] ♻️ ${orphans.length} bài ${kind} bị kẹt "đang chấm" → xếp chấm lại: ${orphans.map((r) => `#${r.id}`).join(', ')}`);
   }
 }
@@ -743,7 +786,7 @@ function startGradingWorker() {
     // Lịch chấm gom: kiểm tra mỗi phút (và ngay khi khởi động — chạy bù nếu server ngủ đúng giờ chấm)
     setTimeout(scheduleTick, 15_000);
     setInterval(scheduleTick, 30_000);
-    console.log(`🤖 Hàng đợi chấm bài AI đã sẵn sàng (${scheduleMode() === 'daily' ? `chấm gom lúc ${process.env.GRADING_DAILY_TIME || '21:30'} + trước hạn nộp ${predueMinutes()} phút, ${groupSize()} bài/lượt` : 'chấm ngay từng bài'})`);
+    console.log(`🤖 Hàng đợi chấm bài AI đã sẵn sàng (${scheduleMode() === 'daily' ? `chấm gom: mốc tới ${fmtSlot(nextSlotAt())} (T2–T7 ${process.env.GRADING_WEEKDAY_TIME || '18:20'}, CN mỗi ${Number(process.env.GRADING_SUNDAY_EVERY_MIN) || 30} phút) + trước hạn nộp ${predueMinutes()} phút; thi thử chấm ngay` : 'chấm ngay từng bài'})`);
   } catch (err) {
     console.error('[grading-queue] startGradingWorker lỗi:', err.message);
   }
@@ -754,4 +797,4 @@ const gradeOne = (submissionId, opts) => gradeRecord('hw', submissionId, opts);
 // Chấm 1 bài làm thi thử
 const gradeMock = (attemptId, opts) => gradeRecord('mock', attemptId, opts);
 
-module.exports = { enqueue, gradeOne, gradeMock, startGradingWorker, runScheduledGrading, nextGradingAt, scheduleMode, queueRegrade, soonAt, inCenterHours, dueToday, _scheduleTick: scheduleTick };
+module.exports = { enqueue, gradeOne, gradeMock, startGradingWorker, runScheduledGrading, nextGradingAt, scheduleMode, queueRegrade, soonAt, inCenterHours, dueToday, _scheduleTick: scheduleTick, _slots: { lastSlotAt, nextSlotAt } };

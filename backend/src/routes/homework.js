@@ -260,7 +260,7 @@ router.get('/homework/:id', (req, res) => {
       can_submit: (!hw.due_date || now <= hw.due_date) && (attemptsLeft === null || attemptsLeft > 0),
       can_see_answer: canSeeAnswer,
       attempts_left: attemptsLeft,
-      // Bài đang chờ đợt chấm gom → giờ chấm dự kiến (21:30 hoặc trước hạn nộp)
+      // Bài đang chờ đợt chấm gom → giờ chấm dự kiến (mốc chấm T2–T7 18:20 / CN mỗi 30 phút, hoặc trước hạn nộp)
       next_grading_at: submission && submission.grading_status === 'scheduled' ? new Date(nextGradingAt(hw.due_date, hw.id)).toISOString() : null,
     });
   }

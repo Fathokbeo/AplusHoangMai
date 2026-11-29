@@ -313,7 +313,7 @@ export default function HomeworkDetail() {
           </button>
           {scheduledCount > 0 && (
             <button className="btn btn-secondary btn-sm" onClick={gradeNow} disabled={gradingNow}
-              title={`AI sẽ tự chấm gom lúc ${hw.next_grading_at ? new Date(hw.next_grading_at).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : '21:30'}. Bấm để chấm luôn (vẫn chấm gom nhiều bài/lượt để tiết kiệm).`}>
+              title={`AI sẽ tự chấm gom lúc ${hw.next_grading_at ? new Date(hw.next_grading_at).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : 'mốc chấm tới'}. Bấm để chấm luôn (vẫn chấm gom nhiều bài/lượt để tiết kiệm).`}>
               <Bot size={14} /> {gradingNow ? 'Đang gửi...' : `Chấm ngay (${scheduledCount} bài chờ)`}
             </button>
           )}
