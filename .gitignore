@@ -28,3 +28,4 @@ npm-debug.log*
 backend/test-tmp/
 .DS_Store
 Thumbs.db
+.delegate/
