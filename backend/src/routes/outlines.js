@@ -53,6 +53,7 @@ function publicOutline(o) {
     display_order: o.display_order || 0, updated_at: o.updated_at || o.created_at,
     lecture_video: videoOf(o.lecture_video, o.lecture_video_type),
     solution_video: videoOf(o.solution_video, o.solution_video_type),
+    outline_files: parseAnswers(o.outline_files).map((a) => ({ url: fileUrl(a.file), name: a.name || a.file })),
     answer_files: parseAnswers(o.answer_files).map((a) => ({ url: fileUrl(a.file), name: a.name || a.file })),
     answer_url: o.answer_url || null,
   };
@@ -103,6 +104,7 @@ manageRouter.get('/', (req, res) => {
 });
 
 const outlineFiles = uploadOutline.fields([
+  { name: 'outline_files', maxCount: MAX_ANSWER_FILES },
   { name: 'answer_files', maxCount: MAX_ANSWER_FILES },
   { name: 'lecture_video_file', maxCount: 1 },
   { name: 'solution_video_file', maxCount: 1 },
@@ -135,14 +137,15 @@ manageRouter.post('/', outlineFiles, (req, res) => {
     : b.answer_url && !parseUrl(b.answer_url) ? 'Link đáp án phải bắt đầu bằng http:// hoặc https://' : null;
   if (err) { dropUploads(req); return res.status(400).json({ message: err }); }
   const answers = (req.files?.answer_files || []).map((f) => ({ file: f.filename, name: originalName(f) }));
+  const docs = (req.files?.outline_files || []).map((f) => ({ file: f.filename, name: originalName(f) }));
   const [lt, lv] = lecture || [null, null];
   const [st, sv] = solution || [null, null];
   const r = db.prepare(`
-    INSERT INTO outlines (grade,section_id,title,content,lecture_video,lecture_video_type,answer_files,answer_url,solution_video,solution_video_type,display_order,active,created_by,updated_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)
+    INSERT INTO outlines (grade,section_id,title,content,lecture_video,lecture_video_type,answer_files,answer_url,solution_video,solution_video_type,display_order,active,created_by,outline_files,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)
   `).run(grade, parseSection(db, b.section_id, grade), title.slice(0, 300), String(b.content || '').trim() || null,
     lv, lt, answers.length ? JSON.stringify(answers) : null, parseUrl(b.answer_url),
-    sv, st, parseInt(b.display_order) || 0, isOff(b.active) ? 0 : 1, req.user.id);
+    sv, st, parseInt(b.display_order) || 0, isOff(b.active) ? 0 : 1, req.user.id, docs.length ? JSON.stringify(docs) : null);
   res.status(201).json({ id: r.lastInsertRowid });
 });
 
@@ -178,11 +181,13 @@ manageRouter.put('/:id', outlineFiles, (req, res) => {
     if (o[`${kind}_type`] === 'local') oldFiles.push(o[kind]);
     set(kind, v[1]); set(`${kind}_type`, v[0]);
   }
-  const added = (req.files?.answer_files || []).map((f) => ({ file: f.filename, name: originalName(f) }));
-  if (added.length) {
-    const all = [...parseAnswers(o.answer_files), ...added];
-    if (all.length > MAX_ANSWER_FILES) return fail(`Mỗi đề cương tối đa ${MAX_ANSWER_FILES} file đáp án`);
-    set('answer_files', JSON.stringify(all));
+  // File mới tải lên được THÊM vào danh sách đã có (xoá từng file bằng DELETE /:id/<answers|outline-files>/:file)
+  for (const [col, what] of [['answer_files', 'đáp án'], ['outline_files', 'đề cương']]) {
+    const added = (req.files?.[col] || []).map((f) => ({ file: f.filename, name: originalName(f) }));
+    if (!added.length) continue;
+    const all = [...parseAnswers(o[col]), ...added];
+    if (all.length > MAX_ANSWER_FILES) return fail(`Mỗi đề cương tối đa ${MAX_ANSWER_FILES} file ${what}`);
+    set(col, JSON.stringify(all));
   }
   if (sets.length) {
     set('updated_at', new Date().toISOString().replace('T', ' ').slice(0, 19));
@@ -204,17 +209,19 @@ manageRouter.delete('/:id/files/:kind', (req, res) => {
   res.json({ message: 'Đã xóa video' });
 });
 
-// Xoá 1 file đáp án
-manageRouter.delete('/:id/answers/:file', (req, res) => {
-  const o = loadEditable(req, res);
-  if (!o) return;
-  const list = parseAnswers(o.answer_files);
-  const keep = list.filter((a) => a.file !== req.params.file);
-  if (keep.length === list.length) return res.status(404).json({ message: 'Không tìm thấy file đáp án' });
-  getDb().prepare('UPDATE outlines SET answer_files=? WHERE id=?').run(keep.length ? JSON.stringify(keep) : null, o.id);
-  rmFile(req.params.file);
-  res.json({ message: 'Đã xóa file đáp án' });
-});
+// Xoá 1 file đáp án / 1 file đề cương
+for (const [route, col] of [['answers', 'answer_files'], ['outline-files', 'outline_files']]) {
+  manageRouter.delete(`/:id/${route}/:file`, (req, res) => {
+    const o = loadEditable(req, res);
+    if (!o) return;
+    const list = parseAnswers(o[col]);
+    const keep = list.filter((a) => a.file !== req.params.file);
+    if (keep.length === list.length) return res.status(404).json({ message: 'Không tìm thấy file' });
+    getDb().prepare(`UPDATE outlines SET ${col}=? WHERE id=?`).run(keep.length ? JSON.stringify(keep) : null, o.id);
+    rmFile(req.params.file);
+    res.json({ message: 'Đã xóa file' });
+  });
+}
 
 manageRouter.delete('/:id', (req, res) => {
   const o = loadEditable(req, res);
@@ -222,7 +229,7 @@ manageRouter.delete('/:id', (req, res) => {
   getDb().prepare('DELETE FROM outlines WHERE id=?').run(o.id);
   if (o.lecture_video_type === 'local') rmFile(o.lecture_video);
   if (o.solution_video_type === 'local') rmFile(o.solution_video);
-  parseAnswers(o.answer_files).forEach((a) => rmFile(a.file));
+  [...parseAnswers(o.answer_files), ...parseAnswers(o.outline_files)].forEach((a) => rmFile(a.file));
   res.json({ message: 'Đã xóa đề cương' });
 });
 

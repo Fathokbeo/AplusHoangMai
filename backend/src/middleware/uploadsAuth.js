@@ -12,15 +12,16 @@ const PROTECTED_DIRS = new Set(['homework', 'submissions', 'videos', 'lessons', 
 // Chặn ký tự đại diện của LIKE để tên file do người dùng gửi lên không khớp nhầm sang bản ghi khác.
 const likeSafe = (s) => s.replace(/[\\%_]/g, (m) => '\\' + m);
 
-// File thuộc một đề cương ĐANG HIỆN (video bài giảng / video chữa / đáp án) → ai cũng xem được, kể cả khách.
-// Đề cương đang ẩn: chỉ admin / giáo viên xem qua link file.
+// File thuộc một đề cương ĐANG HIỆN (file đề cương / video bài giảng / video chữa / đáp án) → ai cũng xem được,
+// kể cả khách. Đề cương đang ẩn: chỉ admin / giáo viên xem qua link file.
 const OUTLINE_FILE_SQL = `
   SELECT active FROM outlines
   WHERE (lecture_video=? AND lecture_video_type='local') OR (solution_video=? AND solution_video_type='local')
-     OR answer_files LIKE ? ESCAPE '\\'
+     OR answer_files LIKE ? ESCAPE '\\' OR outline_files LIKE ? ESCAPE '\\'
   ORDER BY active DESC LIMIT 1`;
 function findOutlineFile(db, file) {
-  return db.prepare(OUTLINE_FILE_SQL).get(file, file, `%"${likeSafe(file)}"%`);
+  const like = `%"${likeSafe(file)}"%`;
+  return db.prepare(OUTLINE_FILE_SQL).get(file, file, like, like);
 }
 const isPublicOutlineFile = (db, file) => !!findOutlineFile(db, file)?.active;
 

@@ -65,6 +65,35 @@ function VideoField({ label, hint, saved, value, onChange, onRemoveSaved }: {
   );
 }
 
+type FileKind = 'outline_files' | 'answer_files';
+const noPicked = (): Record<FileKind, File[]> => ({ outline_files: [], answer_files: [] });
+
+// Ô chọn nhiều file PDF / ảnh: file vừa chọn (chưa lưu) + danh sách file đã lưu (bấm tên để xem, X để xoá)
+function FilesField({ label, saved, picked, onPick, onView, onRemoveSaved }: {
+  label: string; saved: { url: string; name: string }[]; picked: File[];
+  onPick: (files: File[]) => void; onView: (url: string) => void; onRemoveSaved: (url: string) => void;
+}) {
+  const ref = useRef<HTMLInputElement>(null);
+  return (
+    <div className="form-group">
+      <label className="label">{label}</label>
+      <div className="dropzone" style={{ padding: '1rem' }} onClick={() => ref.current?.click()}>
+        {picked.length ? <span style={{ color: '#2E7D32', fontSize: '0.85rem' }}>✓ {picked.map((f) => f.name).join(', ')}</span>
+          : <span style={{ fontSize: '0.82rem' }}><Upload size={16} style={{ verticalAlign: 'middle' }} /> Chọn file PDF hoặc ảnh{saved.length ? ' để thêm' : ''}</span>}
+      </div>
+      <input ref={ref} type="file" accept=".pdf,image/*" multiple hidden onChange={(e) => { const fs = Array.from(e.target.files || []); if (fs.length) onPick([...picked, ...fs]); e.target.value = ''; }} />
+      {picked.length > 0 && <button type="button" className="btn btn-ghost btn-sm" style={{ marginTop: 4 }} onClick={() => onPick([])}><X size={12} /> Bỏ các file vừa chọn</button>}
+      {saved.map((f) => (
+        <div key={f.url} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.8rem', marginTop: 6, color: '#555' }}>
+          <FileText size={13} color="#C62828" />
+          <button type="button" onClick={() => onView(f.url)} style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#1565C0', background: 'none', border: 'none', padding: 0, textAlign: 'left', cursor: 'pointer', font: 'inherit' }}>{f.name}</button>
+          <button type="button" className="btn btn-ghost btn-sm btn-icon" title="Xóa file" onClick={() => onRemoveSaved(f.url)}><X size={13} /></button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
 export default function OutlineManagement() {
   const { user } = useAuth();
   const isMobile = useIsMobile();
@@ -75,10 +104,9 @@ export default function OutlineManagement() {
   const [editing, setEditing] = useState<ManagedOutline | null>(null);
   const [form, setForm] = useState(emptyForm);
   const [videos, setVideos] = useState<Record<VideoKind, VideoInput>>({ lecture_video: emptyVideo(), solution_video: emptyVideo() });
-  const [answers, setAnswers] = useState<File[]>([]);
+  const [picked, setPicked] = useState<Record<FileKind, File[]>>(noPicked()); // file vừa chọn, chưa lưu
   const [saving, setSaving] = useState<number | null>(null); // % tải lên (null = không lưu)
   const [viewer, setViewer] = useState<string[] | null>(null);
-  const answerRef = useRef<HTMLInputElement>(null);
 
   const load = () => api.get('/teacher/outlines').then((r) => setOutlines(r.data)).catch(() => setOutlines([]));
   useEffect(() => {
@@ -93,7 +121,7 @@ export default function OutlineManagement() {
     setEditing(null);
     setForm({ ...emptyForm, grade: typeof gradeFilter === 'number' ? String(gradeFilter) : '' });
     setVideos({ lecture_video: emptyVideo(), solution_video: emptyVideo() });
-    setAnswers([]); setModal(true);
+    setPicked(noPicked()); setModal(true);
   };
   const openEdit = (o: ManagedOutline) => {
     setEditing(o);
@@ -102,7 +130,7 @@ export default function OutlineManagement() {
       answer_url: o.answer_url || '', display_order: String(o.display_order ?? 0), active: !!o.active,
     });
     setVideos({ lecture_video: videoInputOf(o.lecture_video), solution_video: videoInputOf(o.solution_video) });
-    setAnswers([]); setModal(true);
+    setPicked(noPicked()); setModal(true);
   };
   // Sau khi xoá file / video trong form: tải lại và cập nhật bản đang sửa
   const refreshEditing = async (id: number) => {
@@ -114,8 +142,8 @@ export default function OutlineManagement() {
   const save = async () => {
     if (!form.title.trim()) { toast.error('Cần tiêu đề đề cương'); return; }
     if (!form.grade) { toast.error('Chọn lớp cho đề cương'); return; }
-    const total = (editing?.answer_files.length || 0) + answers.length;
-    if (total > MAX_ANSWER_FILES) { toast.error(`Tối đa ${MAX_ANSWER_FILES} file đáp án`); return; }
+    if ((editing?.answer_files.length || 0) + picked.answer_files.length > MAX_ANSWER_FILES) { toast.error(`Tối đa ${MAX_ANSWER_FILES} file đáp án`); return; }
+    if ((editing?.outline_files.length || 0) + picked.outline_files.length > MAX_ANSWER_FILES) { toast.error(`Tối đa ${MAX_ANSWER_FILES} file đề cương`); return; }
     setSaving(0);
     try {
       const body = new FormData();
@@ -125,7 +153,7 @@ export default function OutlineManagement() {
         if (v.mode === 'file' && v.file) body.append(`${k}_file`, v.file);
         if (v.mode === 'link') body.append(`${k}_link`, v.link.trim());
       });
-      answers.forEach((f) => body.append('answer_files', f));
+      (['outline_files', 'answer_files'] as FileKind[]).forEach((k) => picked[k].forEach((f) => body.append(k, f)));
       const cfg = { onUploadProgress: (e: any) => e.total && setSaving(Math.round((e.loaded / e.total) * 100)) };
       if (editing) await api.put(`/teacher/outlines/${editing.id}`, body, cfg);
       else await api.post('/teacher/outlines', body, cfg);
@@ -141,7 +169,7 @@ export default function OutlineManagement() {
     try { await api.put(`/teacher/outlines/${o.id}`, body); load(); } catch (err: any) { toast.error(err.response?.data?.message || 'Lỗi cập nhật'); }
   };
   const remove = async (o: ManagedOutline) => {
-    if (!confirm(`Xóa đề cương "${o.title}"?\n\nVideo và file đáp án đã tải lên cũng bị xóa. Không thể khôi phục.`)) return;
+    if (!confirm(`Xóa đề cương "${o.title}"?\n\nFile đề cương, video và file đáp án đã tải lên cũng bị xóa. Không thể khôi phục.`)) return;
     try { await api.delete(`/teacher/outlines/${o.id}`); toast.success('Đã xóa đề cương'); load(); } catch (err: any) { toast.error(err.response?.data?.message || 'Lỗi xóa'); }
   };
   const removeVideo = async (kind: VideoKind) => {
@@ -150,10 +178,10 @@ export default function OutlineManagement() {
     setVideos((v) => ({ ...v, [kind]: emptyVideo() }));
     await refreshEditing(editing.id);
   };
-  const removeAnswer = async (url: string) => {
-    if (!editing || !confirm('Xóa file đáp án này?')) return;
+  const removeFile = async (kind: FileKind, url: string) => {
+    if (!editing || !confirm(kind === 'answer_files' ? 'Xóa file đáp án này?' : 'Xóa file đề cương này?')) return;
     const file = decodeURIComponent(url.split('/').pop() || '');
-    await api.delete(`/teacher/outlines/${editing.id}/answers/${encodeURIComponent(file)}`);
+    await api.delete(`/teacher/outlines/${editing.id}/${kind === 'answer_files' ? 'answers' : 'outline-files'}/${encodeURIComponent(file)}`);
     await refreshEditing(editing.id);
   };
 
@@ -207,6 +235,9 @@ export default function OutlineManagement() {
                 </div>
                 {o.content && <div style={{ fontSize: '0.82rem', color: '#777', lineHeight: 1.5, display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden', whiteSpace: 'pre-line' }}>{o.content}</div>}
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10, fontSize: '0.78rem', color: '#666' }}>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: o.outline_files.length ? '#2E7D32' : '#BBB' }}>
+                    <FileText size={12} /> File đề{o.outline_files.length ? ` (${o.outline_files.length})` : ''}
+                  </span>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: o.lecture_video ? '#2E7D32' : '#BBB' }}><Video size={12} /> Bài giảng</span>
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 3, color: o.answer_files.length || o.answer_url ? '#2E7D32' : '#BBB' }}>
                     <FileCheck size={12} /> Đáp án{o.answer_files.length ? ` (${o.answer_files.length} file)` : ''}
@@ -267,27 +298,20 @@ export default function OutlineManagement() {
           <textarea className="input" rows={5} placeholder="Các dạng bài cần ôn, phạm vi kiến thức, lời dặn…" value={form.content} onChange={(e) => setForm({ ...form, content: e.target.value })} />
         </div>
 
+        <FilesField label={`File đề cương — PDF / ảnh, xem trước ngay trên trang (tối đa ${MAX_ANSWER_FILES} file)`}
+          saved={editing?.outline_files || []} picked={picked.outline_files}
+          onPick={(fs) => setPicked({ ...picked, outline_files: fs })}
+          onView={(url) => setViewer([url])} onRemoveSaved={(url) => removeFile('outline_files', url)} />
+
         <VideoField label="Video bài giảng" hint="Tải file video lên hoặc dán link YouTube / Google Drive."
           saved={editing?.lecture_video || null} value={videos.lecture_video}
           onChange={(v) => setVideos({ ...videos, lecture_video: v })}
           onRemoveSaved={editing?.lecture_video ? () => removeVideo('lecture_video') : undefined} />
 
-        <div className="form-group">
-          <label className="label">Đáp án — file PDF / ảnh (tối đa {MAX_ANSWER_FILES} file)</label>
-          <div className="dropzone" style={{ padding: '1rem' }} onClick={() => answerRef.current?.click()}>
-            {answers.length ? <span style={{ color: '#2E7D32', fontSize: '0.85rem' }}>✓ {answers.map((f) => f.name).join(', ')}</span>
-              : <span style={{ fontSize: '0.82rem' }}><Upload size={16} style={{ verticalAlign: 'middle' }} /> Chọn file PDF hoặc ảnh{editing?.answer_files.length ? ' để thêm' : ''}</span>}
-          </div>
-          <input ref={answerRef} type="file" accept=".pdf,image/*" multiple hidden onChange={(e) => { const fs = Array.from(e.target.files || []); if (fs.length) setAnswers([...answers, ...fs]); e.target.value = ''; }} />
-          {answers.length > 0 && <button type="button" className="btn btn-ghost btn-sm" style={{ marginTop: 4 }} onClick={() => setAnswers([])}><X size={12} /> Bỏ các file vừa chọn</button>}
-          {editing && editing.answer_files.map((f) => (
-            <div key={f.url} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.8rem', marginTop: 6, color: '#555' }}>
-              <FileText size={13} color="#C62828" />
-              <button type="button" onClick={() => setViewer([f.url])} style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#1565C0', background: 'none', border: 'none', padding: 0, textAlign: 'left', cursor: 'pointer', font: 'inherit' }}>{f.name}</button>
-              <button type="button" className="btn btn-ghost btn-sm btn-icon" title="Xóa file" onClick={() => removeAnswer(f.url)}><X size={13} /></button>
-            </div>
-          ))}
-        </div>
+        <FilesField label={`Đáp án — file PDF / ảnh (tối đa ${MAX_ANSWER_FILES} file)`}
+          saved={editing?.answer_files || []} picked={picked.answer_files}
+          onPick={(fs) => setPicked({ ...picked, answer_files: fs })}
+          onView={(url) => setViewer([url])} onRemoveSaved={(url) => removeFile('answer_files', url)} />
         <div className="form-group">
           <label className="label">Link đáp án (không bắt buộc)</label>
           <input className="input" placeholder="https://drive.google.com/…" value={form.answer_url} onChange={(e) => setForm({ ...form, answer_url: e.target.value })} />

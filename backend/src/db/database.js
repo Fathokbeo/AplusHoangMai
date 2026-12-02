@@ -574,6 +574,8 @@ function initSchema() {
       updated_at DATETIME
     );
   `);
+  // Đề cương: file đề cương (PDF / ảnh) để xem trước ngay trên trang — JSON [{ file, name }] trong uploads/outlines
+  addCol('outlines', 'outline_files', 'TEXT');
 
   // Gộp "Kinh nghiệm & Thành tích" vào "Các hoạt động" (chạy 1 lần): chép từng mục sang bảng activities,
   // ảnh được CHÉP (không di chuyển) sang uploads/activities. Bảng achievements giữ nguyên làm bản lưu.

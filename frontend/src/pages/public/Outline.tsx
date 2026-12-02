@@ -1,12 +1,13 @@
-import { useEffect, useState, type ReactNode } from 'react';
+import { useEffect, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import api from '../../lib/api';
 import PublicLayout from '../../components/PublicLayout';
-import FileViewer from '../../components/FileViewer';
+import PdfCanvasViewer from '../../components/PdfCanvasViewer';
+import useIsMobile from '../../lib/useIsMobile';
 import VideoPlayer from '../../components/VideoPlayer';
 import { PAGE_MAX } from '../../lib/layout';
 import { MOCK_GRADES as GRADES } from '../../lib/mockInfoFields';
-import { BookMarked, PlayCircle, FileText, ExternalLink, ArrowLeft, ChevronRight, Video, FileCheck, type LucideIcon } from 'lucide-react';
+import { BookMarked, PlayCircle, FileText, ExternalLink, ArrowLeft, ChevronRight, Video, FileCheck, Download, Minus, Plus, type LucideIcon } from 'lucide-react';
 
 // Đề cương ôn tập — khách vãng lai (không cần đăng nhập) và học sinh đều xem được:
 //   /de-cuong        chọn lớp 6–12 → các đề cương của lớp, chia theo đề mục (Giữa kì I, Cuối kì I…)
@@ -17,7 +18,7 @@ export type OutlineVideoData = { url: string; is_file: boolean } | null;
 export type OutlineData = {
   id: number; grade: number; section_id: number | null; title: string; content: string; updated_at?: string;
   lecture_video: OutlineVideoData; solution_video: OutlineVideoData;
-  answer_files: { url: string; name: string }[]; answer_url: string | null;
+  outline_files: { url: string; name: string }[]; answer_files: { url: string; name: string }[]; answer_url: string | null;
 };
 export type OutlineSection = { id: number; grade: number; name: string; display_order: number };
 
@@ -156,73 +157,190 @@ export function OutlineBrowser({ basePath }: { basePath: string }) {
   );
 }
 
-function Block({ icon: Icon, title, children }: { icon: LucideIcon; title: string; children: ReactNode }) {
+// ─────────────── Xem 1 đề cương (kiểu YouTube) ───────────────
+// Trái: khung xem lớn (file đề cương / video / đáp án đang chọn) + tiêu đề và nội dung bên dưới.
+// Phải: danh sách lựa chọn (File đề cương, Video bài giảng, Đáp án, Video bài chữa) + đề cương khác cùng lớp.
+// Mục đang xem nằm trên đường dẫn (?xem=…) để gửi link đúng phần cho người khác.
+type ViewItem = {
+  key: string; group: string; label: string; icon: LucideIcon; color: string;
+  file?: string; video?: NonNullable<OutlineVideoData>;
+};
+const isPdfUrl = (url: string) => url.split('?')[0].toLowerCase().endsWith('.pdf');
+const ZOOM_MIN = 0.5, ZOOM_MAX = 3, ZOOM_STEP = 0.25;
+const round2 = (n: number) => Math.round(n * 100) / 100;
+
+function viewItemsOf(o: OutlineData): ViewItem[] {
+  const multi = (n: number, i: number) => (n > 1 ? ` (${i + 1}/${n})` : '');
+  return [
+    ...o.outline_files.map((f, i): ViewItem => ({ key: `de-${i + 1}`, group: 'Đề cương', label: f.name || `Đề cương${multi(o.outline_files.length, i)}`, icon: FileText, color: '#C62828', file: f.url })),
+    ...(o.lecture_video ? [{ key: 'bai-giang', group: 'Video bài giảng', label: 'Video bài giảng', icon: Video, color: '#1565C0', video: o.lecture_video }] : []),
+    ...o.answer_files.map((f, i): ViewItem => ({ key: `dap-an-${i + 1}`, group: 'Đáp án', label: f.name || `Đáp án${multi(o.answer_files.length, i)}`, icon: FileCheck, color: '#2E7D32', file: f.url })),
+    ...(o.solution_video ? [{ key: 'video-chua', group: 'Video bài chữa', label: 'Video bài chữa', icon: PlayCircle, color: '#AD1457', video: o.solution_video }] : []),
+  ];
+}
+
+// Khung xem file: PDF vẽ bằng pdf.js (chạy được cả trên điện thoại) + nút phóng to/nhỏ; ảnh thì hiện thẳng
+function FileStage({ url, height }: { url: string; height: string }) {
+  const [zoom, setZoom] = useState(1);
+  useEffect(() => setZoom(1), [url]);
   return (
-    <div className="card" style={{ padding: '1.1rem 1.2rem', marginBottom: 16 }}>
-      <h3 style={{ margin: '0 0 12px', fontSize: '1rem', fontWeight: 800, color: '#1A1A2E', display: 'flex', alignItems: 'center', gap: 8 }}>
-        <Icon size={18} color="#C62828" /> {title}
-      </h3>
-      {children}
+    <div style={{ position: 'relative', height, background: '#2A2A35', borderRadius: 12, overflow: 'hidden' }}>
+      {isPdfUrl(url) ? (
+        <>
+          <PdfCanvasViewer url={url} zoom={zoom} />
+          <div style={{
+            position: 'absolute', bottom: 14, right: 14, display: 'flex', alignItems: 'center', gap: 2,
+            background: 'rgba(32,32,40,0.72)', backdropFilter: 'blur(8px)', borderRadius: 99, boxShadow: '0 4px 16px rgba(0,0,0,0.35)', padding: 3,
+          }}>
+            <button type="button" className="zoom-pill-btn" title="Thu nhỏ" disabled={zoom <= ZOOM_MIN} onClick={() => setZoom((z) => Math.max(ZOOM_MIN, round2(z - ZOOM_STEP)))}><Minus size={15} /></button>
+            <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#fff', minWidth: 40, textAlign: 'center' }}>{Math.round(zoom * 100)}%</span>
+            <button type="button" className="zoom-pill-btn" title="Phóng to" disabled={zoom >= ZOOM_MAX} onClick={() => setZoom((z) => Math.min(ZOOM_MAX, round2(z + ZOOM_STEP)))}><Plus size={15} /></button>
+          </div>
+        </>
+      ) : (
+        <div style={{ width: '100%', height: '100%', overflow: 'auto', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: 16 }}>
+          <img src={url} alt="" style={{ maxWidth: '100%', boxShadow: '0 2px 10px rgba(0,0,0,0.18)', background: 'white' }} />
+        </div>
+      )}
     </div>
   );
 }
 
-// Nội dung 1 đề cương (dùng chung cho khách và học sinh). backTo: đường dẫn quay về danh sách
-export function OutlineView({ outline: o, backTo }: { outline: OutlineData; backTo: string }) {
-  const [viewer, setViewer] = useState<number | null>(null);
-  const hasAnswer = o.answer_files.length > 0 || !!o.answer_url;
+// "Ảnh thu nhỏ" giống danh sách video bên phải của YouTube
+function Thumb({ icon: Icon, color, active }: { icon: LucideIcon; color: string; active?: boolean }) {
   return (
-    <>
-      <Link to={backTo} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: '#888', textDecoration: 'none', fontSize: '0.85rem', marginBottom: 8 }}>
-        <ArrowLeft size={15} /> Đề cương lớp {o.grade}
-      </Link>
-      <h1 className="page-title" style={{ margin: '0 0 6px' }}>{o.title}</h1>
-      <div style={{ marginBottom: 16 }}><Features o={o} /></div>
+    <div style={{ width: 96, height: 56, borderRadius: 8, flexShrink: 0, background: `${color}14`, border: active ? `2px solid ${color}` : '2px solid transparent', display: 'flex', alignItems: 'center', justifyContent: 'center', position: 'relative' }}>
+      <Icon size={24} color={color} />
+      {active && <span style={{ position: 'absolute', bottom: 3, right: 4, fontSize: '0.6rem', fontWeight: 800, color: 'white', background: color, borderRadius: 4, padding: '0 4px' }}>ĐANG XEM</span>}
+    </div>
+  );
+}
 
+const rowStyle = (active: boolean): React.CSSProperties => ({
+  display: 'flex', alignItems: 'center', gap: 10, width: '100%', textAlign: 'left', cursor: 'pointer', font: 'inherit', color: 'inherit',
+  padding: 8, borderRadius: 10, border: 'none', textDecoration: 'none', background: active ? '#FFEBEE' : 'transparent', transition: 'background 0.15s',
+});
+const hoverOn = (active: boolean) => ({
+  onMouseEnter: (e: React.MouseEvent<HTMLElement>) => { if (!active) e.currentTarget.style.background = '#F2F2F2'; },
+  onMouseLeave: (e: React.MouseEvent<HTMLElement>) => { if (!active) e.currentTarget.style.background = 'transparent'; },
+});
+const clamp2: React.CSSProperties = { overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflowWrap: 'anywhere' };
+
+function RowText({ group, color, label, bold }: { group?: string; color?: string; label: string; bold?: boolean }) {
+  return (
+    <div style={{ minWidth: 0, flex: 1 }}>
+      {group && <div style={{ fontSize: '0.72rem', fontWeight: 700, color, textTransform: 'uppercase', letterSpacing: 0.3 }}>{group}</div>}
+      <div style={{ fontSize: '0.86rem', fontWeight: bold ? 800 : 600, color: '#1A1A2E', lineHeight: 1.35, ...clamp2 }}>{label}</div>
+    </div>
+  );
+}
+
+// Nội dung 1 đề cương (dùng chung cho khách và học sinh). basePath: đường dẫn danh sách (/de-cuong hoặc /student/outlines)
+export function OutlineView({ outline: o, basePath }: { outline: OutlineData; basePath: string }) {
+  const wide = !useIsMobile(960);
+  const [params, setParams] = useSearchParams();
+  const [others, setOthers] = useState<OutlineData[]>([]);
+  const items = viewItemsOf(o);
+  const current = items.find((it) => it.key === params.get('xem')) || items[0] || null;
+
+  useEffect(() => {
+    api.get('/public/outlines', { params: { grade: o.grade } })
+      .then((r) => setOthers(r.data.filter((x: OutlineData) => x.id !== o.id))).catch(() => setOthers([]));
+  }, [o.id, o.grade]);
+
+  const pick = (key: string) => {
+    params.set('xem', key);
+    setParams(params, { replace: true });
+    if (!wide) window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const stage = !current ? (
+    <div className="card" style={{ textAlign: 'center', color: '#888', padding: '2.5rem' }}>Đề cương này chưa có file hay video nào — xem nội dung bên dưới.</div>
+  ) : current.video ? (
+    isPlayable(current.video) ? <VideoPlayer key={current.key} url={current.video.url} type="url" /> : (
+      <div style={{ aspectRatio: '16/9', background: '#1A1A2E', borderRadius: 12, display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 12, color: 'rgba(255,255,255,0.8)', padding: 16, textAlign: 'center' }}>
+        <current.icon size={40} />
+        <div style={{ fontSize: '0.9rem' }}>Video này mở ở trang gốc</div>
+        <a className="btn btn-primary" href={current.video.url} target="_blank" rel="noreferrer"><ExternalLink size={15} /> Mở {current.group.toLowerCase()}</a>
+      </div>
+    )
+  ) : <FileStage url={current.file!} height={wide ? 'max(480px, calc(100vh - 190px))' : '72vh'} />;
+
+  const info = (
+    <div style={{ marginTop: 14 }}>
+      <h1 className="page-title" style={{ margin: '0 0 8px', overflowWrap: 'anywhere' }}>{o.title}</h1>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
+        <span className="badge badge-blue">Lớp {o.grade}</span>
+        <Features o={o} />
+        {current?.file && (
+          <a className="btn btn-ghost btn-sm" href={current.file} target="_blank" rel="noreferrer" style={{ marginLeft: 'auto', border: '1px solid #E0E0E0' }}>
+            <Download size={14} /> Tải {current.group.toLowerCase()}
+          </a>
+        )}
+      </div>
       {o.content && (
-        <div className="card" style={{ padding: '1.1rem 1.2rem', marginBottom: 16, whiteSpace: 'pre-wrap', lineHeight: 1.7, fontSize: '0.92rem', color: '#333', overflowWrap: 'anywhere' }}>
+        <div style={{ background: '#ECECEC', borderRadius: 12, padding: '0.9rem 1.1rem', whiteSpace: 'pre-wrap', lineHeight: 1.7, fontSize: '0.92rem', color: '#333', overflowWrap: 'anywhere' }}>
           {o.content}
         </div>
       )}
+    </div>
+  );
 
-      {o.lecture_video && (
-        <Block icon={Video} title="Video bài giảng"><OutlineVideo video={o.lecture_video} label="Video bài giảng" /></Block>
-      )}
-
-      {hasAnswer && (
-        <Block icon={FileCheck} title="Đáp án">
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8 }}>
-            {o.answer_files.map((f, i) => (
-              <button key={f.url} type="button" className="btn btn-ghost" style={{ border: '1px solid #E0E0E0', maxWidth: '100%' }} onClick={() => setViewer(i)}>
-                <FileText size={15} color="#C62828" />
-                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.name || `Đáp án ${i + 1}`}</span>
+  const side = (
+    <div>
+      {(items.length > 0 || o.answer_url) && (
+        <div className="card" style={{ padding: 8, marginBottom: 14 }}>
+          <div style={{ padding: '6px 8px 8px', fontWeight: 800, fontSize: '0.95rem', color: '#1A1A2E' }}>Trong đề cương này</div>
+          {items.map((it) => {
+            const on = current?.key === it.key;
+            return (
+              <button key={it.key} type="button" onClick={() => pick(it.key)} style={rowStyle(on)} {...hoverOn(on)}>
+                <Thumb icon={it.icon} color={it.color} active={on} />
+                <RowText group={it.group} color={it.color} label={it.label} bold={on} />
               </button>
-            ))}
-            {o.answer_url && (
-              <a className="btn btn-ghost" href={o.answer_url} target="_blank" rel="noreferrer" style={{ border: '1px solid #E0E0E0' }}>
-                <ExternalLink size={15} /> Mở link đáp án
-              </a>
-            )}
-          </div>
-        </Block>
+            );
+          })}
+          {o.answer_url && (
+            <a href={o.answer_url} target="_blank" rel="noreferrer" style={rowStyle(false)} {...hoverOn(false)}>
+              <Thumb icon={ExternalLink} color="#2E7D32" />
+              <RowText group="Đáp án" color="#2E7D32" label="Mở link đáp án ↗" />
+            </a>
+          )}
+        </div>
       )}
-
-      {o.solution_video && (
-        <Block icon={PlayCircle} title="Video bài chữa"><OutlineVideo video={o.solution_video} label="Video bài chữa" /></Block>
+      {others.length > 0 && (
+        <div>
+          <div style={{ fontWeight: 800, fontSize: '0.95rem', color: '#1A1A2E', margin: '4px 8px 6px' }}>Đề cương khác — Lớp {o.grade}</div>
+          {others.map((x) => (
+            <Link key={x.id} to={`${basePath}/${x.id}`} style={rowStyle(false)} {...hoverOn(false)}>
+              <Thumb icon={BookMarked} color="#C62828" />
+              <div style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ fontSize: '0.86rem', fontWeight: 700, color: '#1A1A2E', lineHeight: 1.35, ...clamp2 }}>{x.title}</div>
+                <div style={{ fontSize: '0.75rem', color: '#888', marginTop: 2 }}>{viewItemsOf(x).length} mục{x.solution_video ? ' · có video chữa' : ''}</div>
+              </div>
+            </Link>
+          ))}
+        </div>
       )}
+    </div>
+  );
 
-      {!o.content && !o.lecture_video && !hasAnswer && !o.solution_video && (
-        <div className="card" style={{ textAlign: 'center', color: '#888', padding: '2rem' }}>Đề cương này chưa có nội dung.</div>
-      )}
-
-      {viewer != null && (
-        <FileViewer key={viewer} title={`Đáp án — ${o.title}`} files={rotate(o.answer_files.map((f) => f.url), viewer)} onClose={() => setViewer(null)} />
+  return (
+    <>
+      <Link to={`${basePath}?lop=${o.grade}`} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: '#888', textDecoration: 'none', fontSize: '0.85rem', marginBottom: 10 }}>
+        <ArrowLeft size={15} /> Đề cương lớp {o.grade}
+      </Link>
+      {wide ? (
+        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) 380px', gap: 24, alignItems: 'start' }}>
+          <div style={{ minWidth: 0 }}>{stage}{info}</div>
+          <div style={{ position: 'sticky', top: 86, maxHeight: 'calc(100vh - 100px)', overflowY: 'auto' }}>{side}</div>
+        </div>
+      ) : (
+        <>{stage}{info}<div style={{ marginTop: 18 }}>{side}</div></>
       )}
     </>
   );
 }
-// FileViewer mở từ file đầu tiên → xoay danh sách để file vừa bấm hiện trước
-const rotate = <T,>(a: T[], i: number) => [...a.slice(i), ...a.slice(0, i)];
 
 // Tải 1 đề cương theo :id rồi hiện
 export function OutlineDetailLoader({ backBase }: { backBase: string }) {
@@ -240,7 +358,7 @@ export function OutlineDetailLoader({ backBase }: { backBase: string }) {
       <div style={{ marginTop: 12 }}><button className="btn btn-primary btn-sm" onClick={() => navigate(backBase)}>Về danh sách đề cương</button></div>
     </div>
   );
-  return <OutlineView outline={o} backTo={`${backBase}?lop=${o.grade}`} />;
+  return <OutlineView key={o.id} outline={o} basePath={backBase} />;
 }
 
 // ─────────────── Trang công khai ───────────────
