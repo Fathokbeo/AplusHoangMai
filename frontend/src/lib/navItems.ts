@@ -25,8 +25,9 @@ const TEACHER: NavItem[] = [
   { to: '/teacher/overview', icon: Sparkles, label: 'Tổng quát', short: 'Tổng quát' },
   { to: '/teacher', icon: LayoutDashboard, label: 'Khóa học của tôi', short: 'Khóa học', also: ['/teacher/courses', '/teacher/classes', '/teacher/homework'] },
   { to: '/teacher/students', icon: GraduationCap, label: 'Học sinh', short: 'Học sinh' },
-  { to: '/teacher/outlines', icon: BookMarked, label: 'Đề cương', short: 'Đề cương' },
   { to: '/teacher/assistants', icon: UserCog, label: 'Trợ giảng', short: 'Trợ giảng' },
+  // Sau "Trợ giảng": thanh tab điện thoại (4 mục đầu) giữ nguyên như cũ, Đề cương nằm trong "Thêm"
+  { to: '/teacher/outlines', icon: BookMarked, label: 'Đề cương', short: 'Đề cương' },
 ];
 
 const STUDENT: NavItem[] = [

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import api from '../../lib/api';
 import PublicLayout from '../../components/PublicLayout';
@@ -41,6 +41,7 @@ export function OutlineVideo({ video, label }: { video: NonNullable<OutlineVideo
 // Huy hiệu những thứ đề cương có (hiện trên thẻ)
 function Features({ o }: { o: OutlineData }) {
   const items: [boolean, LucideIcon, string][] = [
+    [o.outline_files.length > 0, FileText, 'File đề cương'],
     [!!o.lecture_video, Video, 'Video bài giảng'],
     [o.answer_files.length > 0 || !!o.answer_url, FileCheck, 'Đáp án'],
     [!!o.solution_video, PlayCircle, 'Video chữa'],
@@ -162,7 +163,7 @@ export function OutlineBrowser({ basePath }: { basePath: string }) {
 // Phải: danh sách lựa chọn (File đề cương, Video bài giảng, Đáp án, Video bài chữa) + đề cương khác cùng lớp.
 // Mục đang xem nằm trên đường dẫn (?xem=…) để gửi link đúng phần cho người khác.
 type ViewItem = {
-  key: string; group: string; label: string; icon: LucideIcon; color: string;
+  key: string; group: string; short: string; label: string; icon: LucideIcon; color: string;
   file?: string; video?: NonNullable<OutlineVideoData>;
 };
 const isPdfUrl = (url: string) => url.split('?')[0].toLowerCase().endsWith('.pdf');
@@ -171,11 +172,12 @@ const round2 = (n: number) => Math.round(n * 100) / 100;
 
 function viewItemsOf(o: OutlineData): ViewItem[] {
   const multi = (n: number, i: number) => (n > 1 ? ` (${i + 1}/${n})` : '');
+  const nth = (n: number, i: number) => (n > 1 ? ` ${i + 1}` : ''); // tên ngắn trên thanh chọn (điện thoại)
   return [
-    ...o.outline_files.map((f, i): ViewItem => ({ key: `de-${i + 1}`, group: 'Đề cương', label: f.name || `Đề cương${multi(o.outline_files.length, i)}`, icon: FileText, color: '#C62828', file: f.url })),
-    ...(o.lecture_video ? [{ key: 'bai-giang', group: 'Video bài giảng', label: 'Video bài giảng', icon: Video, color: '#1565C0', video: o.lecture_video }] : []),
-    ...o.answer_files.map((f, i): ViewItem => ({ key: `dap-an-${i + 1}`, group: 'Đáp án', label: f.name || `Đáp án${multi(o.answer_files.length, i)}`, icon: FileCheck, color: '#2E7D32', file: f.url })),
-    ...(o.solution_video ? [{ key: 'video-chua', group: 'Video bài chữa', label: 'Video bài chữa', icon: PlayCircle, color: '#AD1457', video: o.solution_video }] : []),
+    ...o.outline_files.map((f, i): ViewItem => ({ key: `de-${i + 1}`, group: 'Đề cương', short: `Đề cương${nth(o.outline_files.length, i)}`, label: f.name || `Đề cương${multi(o.outline_files.length, i)}`, icon: FileText, color: '#C62828', file: f.url })),
+    ...(o.lecture_video ? [{ key: 'bai-giang', group: 'Video bài giảng', short: 'Bài giảng', label: 'Video bài giảng', icon: Video, color: '#1565C0', video: o.lecture_video }] : []),
+    ...o.answer_files.map((f, i): ViewItem => ({ key: `dap-an-${i + 1}`, group: 'Đáp án', short: `Đáp án${nth(o.answer_files.length, i)}`, label: f.name || `Đáp án${multi(o.answer_files.length, i)}`, icon: FileCheck, color: '#2E7D32', file: f.url })),
+    ...(o.solution_video ? [{ key: 'video-chua', group: 'Video bài chữa', short: 'Video chữa', label: 'Video bài chữa', icon: PlayCircle, color: '#AD1457', video: o.solution_video }] : []),
   ];
 }
 
@@ -224,6 +226,13 @@ const hoverOn = (active: boolean) => ({
   onMouseEnter: (e: React.MouseEvent<HTMLElement>) => { if (!active) e.currentTarget.style.background = '#F2F2F2'; },
   onMouseLeave: (e: React.MouseEvent<HTMLElement>) => { if (!active) e.currentTarget.style.background = 'transparent'; },
 });
+// Nút chọn mục trên điện thoại (dạng viên thuốc, vuốt ngang)
+const chipStyle = (on: boolean, color: string): React.CSSProperties => ({
+  display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0, whiteSpace: 'nowrap', cursor: 'pointer', font: 'inherit', textDecoration: 'none',
+  fontSize: '0.85rem', fontWeight: 700, padding: '8px 14px', borderRadius: 99,
+  background: on ? color : 'white', color: on ? 'white' : '#333', border: on ? `1px solid ${color}` : '1px solid #E0E0E0',
+  boxShadow: on ? '0 2px 8px rgba(0,0,0,0.15)' : 'none',
+});
 const clamp2: React.CSSProperties = { overflow: 'hidden', display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflowWrap: 'anywhere' };
 
 function RowText({ group, color, label, bold }: { group?: string; color?: string; label: string; bold?: boolean }) {
@@ -242,6 +251,7 @@ export function OutlineView({ outline: o, basePath }: { outline: OutlineData; ba
   const [others, setOthers] = useState<OutlineData[]>([]);
   const items = viewItemsOf(o);
   const current = items.find((it) => it.key === params.get('xem')) || items[0] || null;
+  const stageRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
     api.get('/public/outlines', { params: { grade: o.grade } })
@@ -251,7 +261,12 @@ export function OutlineView({ outline: o, basePath }: { outline: OutlineData; ba
   const pick = (key: string) => {
     params.set('xem', key);
     setParams(params, { replace: true });
-    if (!wide) window.scrollTo({ top: 0, behavior: 'smooth' });
+    // Điện thoại: khung xem bị cuộn khuất (vd đổi từ PDF cao sang video thấp) thì cuộn lên cho thấy mục vừa chọn.
+    // Đo SAU khi khung đã đổi cỡ (khung hình mới vẽ xong).
+    if (!wide) requestAnimationFrame(() => requestAnimationFrame(() => {
+      const el = stageRef.current;
+      if (el && el.getBoundingClientRect().top < 60) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }));
   };
 
   const stage = !current ? (
@@ -264,7 +279,7 @@ export function OutlineView({ outline: o, basePath }: { outline: OutlineData; ba
         <a className="btn btn-primary" href={current.video.url} target="_blank" rel="noreferrer"><ExternalLink size={15} /> Mở {current.group.toLowerCase()}</a>
       </div>
     )
-  ) : <FileStage url={current.file!} height={wide ? 'max(480px, calc(100vh - 190px))' : '72vh'} />;
+  ) : <FileStage url={current.file!} height={wide ? 'max(480px, calc(100vh - 190px))' : '62vh'} />;
 
   const info = (
     <div style={{ marginTop: 14 }}>
@@ -288,7 +303,7 @@ export function OutlineView({ outline: o, basePath }: { outline: OutlineData; ba
 
   const side = (
     <div>
-      {(items.length > 0 || o.answer_url) && (
+      {wide && (items.length > 0 || o.answer_url) && (
         <div className="card" style={{ padding: 8, marginBottom: 14 }}>
           <div style={{ padding: '6px 8px 8px', fontWeight: 800, fontSize: '0.95rem', color: '#1A1A2E' }}>Trong đề cương này</div>
           {items.map((it) => {
@@ -336,7 +351,27 @@ export function OutlineView({ outline: o, basePath }: { outline: OutlineData; ba
           <div style={{ position: 'sticky', top: 86, maxHeight: 'calc(100vh - 100px)', overflowY: 'auto' }}>{side}</div>
         </div>
       ) : (
-        <>{stage}{info}<div style={{ marginTop: 18 }}>{side}</div></>
+        <>
+          <div ref={stageRef} style={{ scrollMarginTop: 80 }}>{stage}</div>
+          {/* Điện thoại: thanh chọn mục nằm ngay dưới khung xem (vuốt ngang), như các tab dưới video YouTube */}
+          {(items.length > 1 || o.answer_url) && (
+            <div style={{ display: 'flex', gap: 8, overflowX: 'auto', padding: '12px 2px 2px', margin: '0 -2px', scrollbarWidth: 'none' }}>
+              {items.map((it) => {
+                const on = current?.key === it.key;
+                return (
+                  <button key={it.key} type="button" onClick={() => pick(it.key)} style={chipStyle(on, it.color)}>
+                    <it.icon size={15} /> {it.short}
+                  </button>
+                );
+              })}
+              {o.answer_url && (
+                <a href={o.answer_url} target="_blank" rel="noreferrer" style={chipStyle(false, '#2E7D32')}><ExternalLink size={15} /> Link đáp án</a>
+              )}
+            </div>
+          )}
+          {info}
+          <div style={{ marginTop: 18 }}>{side}</div>
+        </>
       )}
     </>
   );
@@ -365,7 +400,7 @@ export function OutlineDetailLoader({ backBase }: { backBase: string }) {
 export function OutlineList() {
   return (
     <PublicLayout>
-      <section style={{ maxWidth: PAGE_MAX, margin: '0 auto', padding: '2rem' }}>
+      <section style={{ maxWidth: PAGE_MAX, margin: '0 auto', padding: 'clamp(1rem, 4vw, 2rem)' }}>
         <h1 className="page-title" style={{ margin: 0 }}>Đề cương</h1>
         <p style={{ color: '#888', margin: '4px 0 1.25rem', fontSize: '0.9rem' }}>
           Đề cương ôn tập miễn phí theo từng lớp, không cần tài khoản. Mỗi đề cương có video bài giảng, đáp án và video bài chữa (nếu có).
@@ -379,7 +414,7 @@ export function OutlineList() {
 export default function OutlineDetail() {
   return (
     <PublicLayout>
-      <section style={{ maxWidth: PAGE_MAX, margin: '0 auto', padding: '2rem' }}>
+      <section style={{ maxWidth: PAGE_MAX, margin: '0 auto', padding: 'clamp(1rem, 4vw, 2rem)' }}>
         <OutlineDetailLoader backBase="/de-cuong" />
       </section>
     </PublicLayout>
