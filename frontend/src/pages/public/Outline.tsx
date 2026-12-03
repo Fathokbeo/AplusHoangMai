@@ -165,7 +165,17 @@ export function OutlineBrowser({ basePath }: { basePath: string }) {
 type ViewItem = {
   key: string; group: string; short: string; label: string; icon: LucideIcon; color: string;
   file?: string; video?: NonNullable<OutlineVideoData>;
+  name?: string; // tên file gốc khi tải về
 };
+// Link tải về được: file đề cương / đáp án, hoặc video đã tải lên máy chủ (video là link YouTube… thì không tải được)
+function downloadOf(it: ViewItem, title: string): { url: string; name: string } | null {
+  if (it.file) return { url: it.file, name: it.name || it.label };
+  if (it.video?.is_file) {
+    const ext = (it.video.url.split('?')[0].match(/\.\w+$/) || ['.mp4'])[0];
+    return { url: it.video.url, name: `${title} - ${it.group}${ext}` };
+  }
+  return null;
+}
 const isPdfUrl = (url: string) => url.split('?')[0].toLowerCase().endsWith('.pdf');
 const ZOOM_MIN = 0.5, ZOOM_MAX = 3, ZOOM_STEP = 0.25;
 const round2 = (n: number) => Math.round(n * 100) / 100;
@@ -174,9 +184,9 @@ function viewItemsOf(o: OutlineData): ViewItem[] {
   const multi = (n: number, i: number) => (n > 1 ? ` (${i + 1}/${n})` : '');
   const nth = (n: number, i: number) => (n > 1 ? ` ${i + 1}` : ''); // tên ngắn trên thanh chọn (điện thoại)
   return [
-    ...o.outline_files.map((f, i): ViewItem => ({ key: `de-${i + 1}`, group: 'Đề cương', short: `Đề cương${nth(o.outline_files.length, i)}`, label: f.name || `Đề cương${multi(o.outline_files.length, i)}`, icon: FileText, color: '#C62828', file: f.url })),
+    ...o.outline_files.map((f, i): ViewItem => ({ key: `de-${i + 1}`, group: 'Đề cương', short: `Đề cương${nth(o.outline_files.length, i)}`, label: f.name || `Đề cương${multi(o.outline_files.length, i)}`, icon: FileText, color: '#C62828', file: f.url, name: f.name })),
     ...(o.lecture_video ? [{ key: 'bai-giang', group: 'Video bài giảng', short: 'Bài giảng', label: 'Video bài giảng', icon: Video, color: '#1565C0', video: o.lecture_video }] : []),
-    ...o.answer_files.map((f, i): ViewItem => ({ key: `dap-an-${i + 1}`, group: 'Đáp án', short: `Đáp án${nth(o.answer_files.length, i)}`, label: f.name || `Đáp án${multi(o.answer_files.length, i)}`, icon: FileCheck, color: '#2E7D32', file: f.url })),
+    ...o.answer_files.map((f, i): ViewItem => ({ key: `dap-an-${i + 1}`, group: 'Đáp án', short: `Đáp án${nth(o.answer_files.length, i)}`, label: f.name || `Đáp án${multi(o.answer_files.length, i)}`, icon: FileCheck, color: '#2E7D32', file: f.url, name: f.name })),
     ...(o.solution_video ? [{ key: 'video-chua', group: 'Video bài chữa', short: 'Video chữa', label: 'Video bài chữa', icon: PlayCircle, color: '#AD1457', video: o.solution_video }] : []),
   ];
 }
@@ -251,6 +261,7 @@ export function OutlineView({ outline: o, basePath }: { outline: OutlineData; ba
   const [others, setOthers] = useState<OutlineData[]>([]);
   const items = viewItemsOf(o);
   const current = items.find((it) => it.key === params.get('xem')) || items[0] || null;
+  const dl = current ? downloadOf(current, o.title) : null;
   const stageRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => {
@@ -287,9 +298,10 @@ export function OutlineView({ outline: o, basePath }: { outline: OutlineData; ba
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', marginBottom: 12 }}>
         <span className="badge badge-blue">Lớp {o.grade}</span>
         <Features o={o} />
-        {current?.file && (
-          <a className="btn btn-ghost btn-sm" href={current.file} target="_blank" rel="noreferrer" style={{ marginLeft: 'auto', border: '1px solid #E0E0E0' }}>
-            <Download size={14} /> Tải {current.group.toLowerCase()}
+        {dl && (
+          // download: tải hẳn file về máy (giữ tên gốc) thay vì mở trong tab mới
+          <a className="btn btn-primary btn-sm" href={dl.url} download={dl.name} style={{ marginLeft: 'auto' }}>
+            <Download size={14} /> Tải {current!.group.toLowerCase()} về
           </a>
         )}
       </div>
