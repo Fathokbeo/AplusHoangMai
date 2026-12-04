@@ -78,7 +78,10 @@ const pastPreciseWait = (kind, id, fast) => {
   return t != null && Date.now() - t >= preciseWaitMs(fast);
 };
 // Danh sách model cho 1 lượt chấm: còn trong thời gian chờ → chỉ tầng chính xác; quá hạn → toàn bộ
-const modelsForRun = (allPast) => (allPast ? gradingModels() : preciseModels());
+// Tầng mạnh hết lượt NGÀY (còn > 1 giờ mới dùng lại được) → chờ 30 phút cũng vô ích: dùng luôn tầng dự phòng
+// (bài vẫn gắn cờ "nên xem lại" cho giáo viên)
+const preciseExhausted = () => { try { return aiKeys.nextAvailableAt(preciseModels()) > Date.now() + 3600_000; } catch { return false; } };
+const modelsForRun = (allPast) => (allPast || preciseExhausted() ? gradingModels() : preciseModels());
 
 // Cache đáp án AI đọc được từ file đáp án, theo (loại : id đề : tên file đáp án).
 // Nhờ đó nhiều học sinh cùng bài chỉ tốn 1 lần đọc file; file đổi (tên mới) → tự đọc lại.
@@ -568,8 +571,18 @@ const isRunning = (key) => runningRuns.has(key);
 const runBatchMax = () => Math.max(10, Number(process.env.GRADING_RUN_MAX) || 60);
 
 // Còn cặp key × model chấm nào dùng được trong ~1 phút tới không (khung thả phanh ban đêm dùng để chạy tiếp)
+// Tầng mạnh hết lượt mà chỉ còn tầng dự phòng → chỉ chạy khi đã có bài chờ đủ lâu để được dùng tầng dự phòng
+// (nếu không, mỗi phút đợt ban đêm nhận vài chục bài, xử lý ảnh xong mới biết "không có model" → phí CPU vô ích)
 function modelsAvailableSoon() {
-  try { return aiKeys.nextAvailableAt(gradingModels()) <= Date.now() + 60_000; } catch { return true; }
+  try {
+    const soon = Date.now() + 60_000;
+    if (aiKeys.nextAvailableAt(preciseModels()) <= soon) return true;
+    if (aiKeys.nextAvailableAt(gradingModels()) > soon) return false;
+    if (preciseExhausted()) return true;
+    const wait = preciseWaitMs(true);
+    for (const [k, t] of deferredSince) if (k.startsWith('hw:') && Date.now() - t >= wait) return true;
+    return false;
+  } catch { return true; }
 }
 
 async function runScheduledGrading({ homeworkId = null, reason = '', realtime = false } = {}) {
