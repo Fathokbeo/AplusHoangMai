@@ -94,31 +94,46 @@ async function renderPdfPages(filePath) {
   }
 }
 
+// ── Giới hạn số việc xử lý ảnh chạy CÙNG LÚC trên cả server ─────────────────────────────────
+// Giải mã 1 ảnh điện thoại 12MP tốn ~48MB RAM. Đợt chấm gom chạy nhiều nhóm song song, mỗi nhóm giải mã cả
+// chục ảnh cùng lúc → vài GB RAM → VPS giết tiến trình giữa đợt chấm, bài nằm "chờ chấm" mãi (lỗi 03–04/12/2026).
+// Mọi việc đọc/vẽ ảnh đi qua hàng đợi này; gọi AI vẫn song song bình thường. GRADING_IMAGE_CONCURRENCY (mặc định 1).
+const IMAGE_SLOTS = Math.max(1, Number(process.env.GRADING_IMAGE_CONCURRENCY) || 1);
+let imageActive = 0;
+const imageWaiters = [];
+async function withImageSlot(fn) {
+  if (imageActive >= IMAGE_SLOTS) await new Promise((resolve) => imageWaiters.push(resolve)); // nhận chỗ trực tiếp từ việc trước
+  else imageActive += 1;
+  try {
+    return await fn();
+  } finally {
+    const next = imageWaiters.shift();
+    if (next) next(); else imageActive -= 1;
+  }
+}
+
 // filePaths: các file bài nộp theo thứ tự học sinh tải lên.
 // Trả về [{ index (1..N), file (tên file gốc), filePage (trang trong file, 1-based), width, height, jpeg (Buffer) }]
-async function preparePages(filePaths) {
-  const pages = [];
-  for (const fp of filePaths) {
-    const ext = path.extname(fp).toLowerCase();
-    if (ext === '.pdf') {
-      for (const p of await renderPdfPages(fp)) {
-        pages.push({ file: path.basename(fp), filePage: p.page, canvas: p.canvas });
+// Mỗi trang đổi sang JPEG NGAY để bỏ canvas (đỡ RAM), không giữ cả loạt canvas tới cuối.
+function preparePages(filePaths) {
+  return withImageSlot(async () => {
+    const pages = [];
+    const add = (file, filePage, canvas) => pages.push({
+      index: pages.length + 1, file, filePage, width: canvas.width, height: canvas.height, jpeg: canvas.toBuffer('image/jpeg', 88),
+    });
+    for (const fp of filePaths) {
+      const ext = path.extname(fp).toLowerCase();
+      if (ext === '.pdf') {
+        for (const p of await renderPdfPages(fp)) add(path.basename(fp), p.page, p.canvas);
+      } else {
+        const buf = fs.readFileSync(fp);
+        const img = await loadImage(buf);
+        const orient = (ext === '.jpg' || ext === '.jpeg') ? jpegOrientation(buf) : 1;
+        add(path.basename(fp), 1, drawOriented(img, orient, MAX_EDGE));
       }
-    } else {
-      const buf = fs.readFileSync(fp);
-      const img = await loadImage(buf);
-      const orient = (ext === '.jpg' || ext === '.jpeg') ? jpegOrientation(buf) : 1;
-      pages.push({ file: path.basename(fp), filePage: 1, canvas: drawOriented(img, orient, MAX_EDGE) });
     }
-  }
-  return pages.map((p, i) => ({
-    index: i + 1,
-    file: p.file,
-    filePage: p.filePage,
-    width: p.canvas.width,
-    height: p.canvas.height,
-    jpeg: p.canvas.toBuffer('image/jpeg', 88),
-  }));
+    return pages;
+  });
 }
 
 // ── Vẽ kết quả chấm ───────────────────────────────────────────────────────────────────
@@ -289,4 +304,8 @@ function gradedPagesForStudent(raw) {
   } catch { return null; }
 }
 
-module.exports = { preparePages, renderGradedPages, removeGradedFiles, gradedPagesForStudent, boxToRect, GRADED_DIR };
+module.exports = {
+  preparePages,
+  // Vẽ kết quả lên ảnh cũng giải mã ảnh → cùng hàng đợi xử lý ảnh
+  renderGradedPages: (...args) => withImageSlot(() => renderGradedPages(...args)),
+  removeGradedFiles, gradedPagesForStudent, boxToRect, GRADED_DIR };

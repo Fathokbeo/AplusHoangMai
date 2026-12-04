@@ -168,6 +168,9 @@ function gradeHsaSubmission(db, K, sub, submissionId) {
 //   • Thứ 2 – Thứ 7: 1 lần lúc GRADING_WEEKDAY_TIME (mặc định 18:20, trước giờ học tối), ngày theo
 //     GRADING_WEEKDAY_DAYS (mặc định "1-6");
 //   • Chủ nhật: mỗi GRADING_SUNDAY_EVERY_MIN phút (mặc định 30) trong GRADING_SUNDAY_HOURS (mặc định 07:00-21:30);
+//   • MỌI NGÀY (cả Chủ nhật): mỗi GRADING_EVENING_EVERY_MIN phút (mặc định 15) trong GRADING_EVENING_HOURS
+//     (mặc định 18:00-22:00) — giờ học tối, bài nộp (kể cả giáo viên nộp hộ) có điểm trong ~15 phút; đợt trước
+//     lỗi / hết lượt thì đợt 15 phút sau tự chấm lại;
 //   • GRADING_PREDUE_MINUTES (mặc định 60) phút trước hạn nộp của từng bài tập — để học sinh nộp sớm biết
 //     điểm và còn kịp nộp lại.
 // Server ngủ đúng mốc (Render gói free) → lúc thức dậy thấy mốc gần nhất chưa chạy thì chấm bù ngay (kể cả mốc của
@@ -232,15 +235,16 @@ function parseHM(text, fallback) {
 }
 // Các mốc chấm (phút trong ngày) của 1 thứ trong tuần (0 = Chủ nhật)
 function slotMinutes(weekday) {
+  const out = new Set();
+  const every = (range, step) => { if (range) for (let m = range.start; m <= range.end; m += step) out.add(m); };
+  // Mọi ngày: buổi tối 18:00–22:00 mỗi 15 phút
+  every(parseRange(process.env.GRADING_EVENING_HOURS || '18:00-22:00'), Math.max(5, Number(process.env.GRADING_EVENING_EVERY_MIN) || 15));
   if (weekday === 0) {
-    const r = parseRange(process.env.GRADING_SUNDAY_HOURS || '07:00-21:30');
-    const every = Math.max(5, Number(process.env.GRADING_SUNDAY_EVERY_MIN) || 30);
-    const out = [];
-    if (r) for (let m = r.start; m <= r.end; m += every) out.push(m);
-    return out;
+    every(parseRange(process.env.GRADING_SUNDAY_HOURS || '07:00-21:30'), Math.max(5, Number(process.env.GRADING_SUNDAY_EVERY_MIN) || 30));
+  } else if (parseDays(process.env.GRADING_WEEKDAY_DAYS || '1-6').has(weekday)) {
+    out.add(parseHM(process.env.GRADING_WEEKDAY_TIME, 18 * 60 + 20));
   }
-  if (!parseDays(process.env.GRADING_WEEKDAY_DAYS || '1-6').has(weekday)) return [];
-  return [parseHM(process.env.GRADING_WEEKDAY_TIME, 18 * 60 + 20)];
+  return [...out].sort((a, b) => a - b);
 }
 function slotsOn(dayStart) {
   const weekday = new Date(dayStart + VN_OFFSET_MS).getUTCDay();
@@ -597,7 +601,8 @@ async function runScheduledGrading({ homeworkId = null, reason = '', realtime = 
     const usable = Math.max(...gradingModels().map((m) => aiKeys.keysFor(m, { rotate: false }).length), 1);
     const perKey = Math.max(1, Number(process.env.GRADING_PARALLEL_PER_KEY) || 2);
     const maxPar = fast
-      ? Math.max(1, Number(process.env.GRADING_FAST_MAX_PARALLEL) || 20) // ưu tiên: càng nhiều key càng nhiều nhóm chạy cùng lúc
+      // ưu tiên: nhiều nhóm chạy cùng lúc (mặc định 6 — mỗi nhóm giữ ảnh bài làm trong RAM; 20 từng làm VPS hết RAM)
+      ? Math.max(1, Number(process.env.GRADING_FAST_MAX_PARALLEL) || 6)
       : Math.max(1, Number(process.env.GRADING_MAX_PARALLEL) || 6);
     const slots = Math.max(1, Math.min(maxPar, usable * perKey));
     // Số bài mỗi lượt gọi:
@@ -698,7 +703,7 @@ async function scheduleTick() {
           queueSoon(r.id, centerDelayMs(), { realtime: true, reason: `giờ trung tâm — bài #${r.id} đến hạn hôm nay`, maxWaitMs: centerMaxWaitMs() });
         });
     }
-    // 2) Mốc chấm (T2–T7 18:20, Chủ nhật mỗi 30 phút): mốc gần nhất đã qua mà chưa chạy → chấm (chạy bù nếu server
+    // 2) Mốc chấm (mọi ngày 18:00–22:00 mỗi 15 phút, T2–T7 18:20, Chủ nhật mỗi 30 phút): mốc gần nhất đã qua mà chưa chạy → chấm (chạy bù nếu server
     //    ngủ đúng mốc, kể cả mốc hôm trước). Gọi thường, KHÔNG dùng Batch: lô Batch có thể chờ hàng giờ, server
     //    gói free ngủ giữa chừng là mất cả đợt, còn mốc chấm cần có điểm trước giờ học.
     const slot = lastSlotAt(now);
@@ -732,17 +737,17 @@ async function scheduleTick() {
   }
 }
 
-// Bài kẹt 'grading' mà tiến trình này không chấm (server tắt/ngủ giữa đợt chấm — Render gói free ngủ sau ~15 phút
-// không có ai truy cập, trong khi lô Batch có thể chờ hàng giờ) → đưa về 'pending' để chấm lại. Lần chấm bị cắt
-// ngang KHÔNG tính là một lần thử, nếu không sau vài đêm bài sẽ hết lượt thử và nằm "đang chấm" mãi.
+// Bài kẹt 'grading' mà tiến trình này không chấm (server khởi động lại giữa đợt chấm: deploy, hoặc tiến trình bị
+// tắt vì hết RAM) → đưa về 'pending' để chấm lại. Lần bị cắt ngang VẪN tính 1 lần thử: nếu chính bài đó làm sập
+// server thì sau MAX_ATTEMPTS lần nó thành 'failed' (giáo viên thấy "Lỗi", bấm chấm lại / chấm tay) thay vì làm sập
+// server lặp lại mãi.
 function recoverOrphans() {
   const db = getDb();
   for (const [kind, K] of Object.entries(KINDS)) {
     const rows = db.prepare(`SELECT id FROM ${K.table} WHERE grading_status='grading'`).all();
     const orphans = rows.filter((r) => !active.has(`${kind}:${r.id}`));
     if (!orphans.length) continue;
-    const reset = db.prepare(`UPDATE ${K.table} SET grading_status='pending', grading_attempts=MAX(0, COALESCE(grading_attempts,0)-1)
-      WHERE id=? AND grading_status='grading'`);
+    const reset = db.prepare(`UPDATE ${K.table} SET grading_status='pending' WHERE id=? AND grading_status='grading'`);
     orphans.forEach((r) => reset.run(r.id));
     // Bài tập (hw) chấm gom: đợt chấm bị cắt ngang → hẹn chạy lại sau ~1,5 phút (lúc đó bài đã về 'scheduled'),
     // không bắt chờ tới mốc chấm hôm sau
@@ -786,7 +791,7 @@ function startGradingWorker() {
     // Lịch chấm gom: kiểm tra mỗi phút (và ngay khi khởi động — chạy bù nếu server ngủ đúng giờ chấm)
     setTimeout(scheduleTick, 15_000);
     setInterval(scheduleTick, 30_000);
-    console.log(`🤖 Hàng đợi chấm bài AI đã sẵn sàng (${scheduleMode() === 'daily' ? `chấm gom: mốc tới ${fmtSlot(nextSlotAt())} (T2–T7 ${process.env.GRADING_WEEKDAY_TIME || '18:20'}, CN mỗi ${Number(process.env.GRADING_SUNDAY_EVERY_MIN) || 30} phút) + trước hạn nộp ${predueMinutes()} phút; thi thử chấm ngay` : 'chấm ngay từng bài'})`);
+    console.log(`🤖 Hàng đợi chấm bài AI đã sẵn sàng (${scheduleMode() === 'daily' ? `chấm gom: mốc tới ${fmtSlot(nextSlotAt())} (mọi ngày ${process.env.GRADING_EVENING_HOURS || '18:00-22:00'} mỗi ${Number(process.env.GRADING_EVENING_EVERY_MIN) || 15} phút, T2–T7 ${process.env.GRADING_WEEKDAY_TIME || '18:20'}, CN mỗi ${Number(process.env.GRADING_SUNDAY_EVERY_MIN) || 30} phút) + trước hạn nộp ${predueMinutes()} phút; thi thử chấm ngay` : 'chấm ngay từng bài'})`);
   } catch (err) {
     console.error('[grading-queue] startGradingWorker lỗi:', err.message);
   }
