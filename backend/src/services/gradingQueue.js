@@ -269,9 +269,20 @@ function nextSlotAt(t = Date.now()) {
 const fmtSlot = (t) => new Date(t).toLocaleString('vi-VN', { timeZone: VN_TZ, hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
 // Lần chấm gom sắp tới của 1 bài tập (để hiện "Chờ chấm lúc ..."): đợt chấm sớm đã hẹn (nộp hộ / chấm lại /
 // giờ trung tâm) → hoặc sớm hơn giữa mốc chấm sắp tới và (hạn nộp − 60 phút)
+// Khung "thả phanh" (mặc định 00:00–08:00 giờ VN, mọi ngày): còn bài chờ là chấm liên tục, không theo mốc —
+// giờ đêm không ai dùng web nên chấm dồn cho hết hàng chờ trước giờ học. Ghi đè: GRADING_OPEN_HOURS ("" để tắt).
+function inOpenHours(t = Date.now()) {
+  const r = parseRange(process.env.GRADING_OPEN_HOURS ?? '00:00-08:00');
+  if (!r) return false;
+  const m = vnNow(t).minutes;
+  return m >= r.start && m < r.end;
+}
+let openLaunchedAt = 0;
+
 function nextGradingAt(dueDate, homeworkId = null) {
   const soon = homeworkId != null ? soonRuns.get(Number(homeworkId)) : null;
   if (soon) return soon.at;
+  if (inOpenHours()) return Date.now() + 60_000;
   if (inCenterHours() && dueToday(dueDate)) return Date.now() + centerDelayMs();
   const daily = nextSlotAt();
   const due = dueDate ? Date.parse(dueDate) : NaN;
@@ -562,7 +573,8 @@ async function runScheduledGrading({ homeworkId = null, reason = '', realtime = 
   let graded = 0, failed = 0;
   let claimed = [];
   try {
-    const ids = db.prepare(`SELECT s.id FROM submissions s WHERE s.grading_status='scheduled'${homeworkId ? ' AND s.homework_id=?' : ''} ORDER BY s.submitted_at`)
+    // Bài giáo viên nộp hộ chấm TRƯỚC (giáo viên đang chờ), rồi tới bài nộp sớm hơn
+    const ids = db.prepare(`SELECT s.id FROM submissions s WHERE s.grading_status='scheduled'${homeworkId ? ' AND s.homework_id=?' : ''} ORDER BY (s.submitted_by IS NULL), s.submitted_at`)
       .all(...(homeworkId ? [homeworkId] : [])).map((r) => r.id);
     const claim = db.prepare(`UPDATE ${K.table} SET grading_status='grading' WHERE id=? AND grading_status='scheduled'`);
     claimed = ids.filter((id) => {
@@ -581,7 +593,6 @@ async function runScheduledGrading({ homeworkId = null, reason = '', realtime = 
       try {
         const ctx = await analyze('hw', K, pre.sub, id);
         if (!ctx.needAi) { finalize('hw', K, pre.sub, id, ctx, null); graded++; continue; }
-        db.prepare(`UPDATE ${K.table} SET grading_attempts=COALESCE(grading_attempts,0)+1 WHERE id=?`).run(id);
         items.push({ id, sub: pre.sub, ctx });
       } catch (err) {
         handleFail('hw', K, pre.sub, id, err, { scheduled: true });
@@ -602,8 +613,8 @@ async function runScheduledGrading({ homeworkId = null, reason = '', realtime = 
     const perKey = Math.max(1, Number(process.env.GRADING_PARALLEL_PER_KEY) || 2);
     const maxPar = fast
       // ưu tiên: nhiều nhóm chạy cùng lúc (mặc định 6 — mỗi nhóm giữ ảnh bài làm trong RAM; 20 từng làm VPS hết RAM)
-      ? Math.max(1, Number(process.env.GRADING_FAST_MAX_PARALLEL) || 6)
-      : Math.max(1, Number(process.env.GRADING_MAX_PARALLEL) || 6);
+      ? Math.max(1, Number(process.env.GRADING_FAST_MAX_PARALLEL) || 3)
+      : Math.max(1, Number(process.env.GRADING_MAX_PARALLEL) || 3);
     const slots = Math.max(1, Math.min(maxPar, usable * perKey));
     // Số bài mỗi lượt gọi:
     //  • đợt ƯU TIÊN: chia đều số bài cho số chỗ đang có → nhiều key thì mỗi lượt ít bài (có thể 1 bài/lượt),
@@ -618,6 +629,10 @@ async function runScheduledGrading({ homeworkId = null, reason = '', realtime = 
       // Đợt thường nhường đợt ưu tiên: chờ các đợt ưu tiên chấm xong mới gọi tiếp (không tranh lượt / key)
       while (!fast && priorityActive > 0) await new Promise((r) => setTimeout(r, 5000));
       const first = chunk[0];
+      // Tính 1 lần thử khi nhóm THỰC SỰ bắt đầu chấm (trước đây tính cho cả đợt ngay lúc nhận bài → server khởi động
+      // lại giữa đợt thì mọi bài trong đợt, kể cả bài chưa tới lượt, đều mất 1 lần thử)
+      const inc = db.prepare(`UPDATE ${K.table} SET grading_attempts=COALESCE(grading_attempts,0)+1 WHERE id=?`);
+      chunk.forEach((it) => inc.run(it.id)); // it.sub giữ số cũ: handleFail tự +1 khi tính
       let results;
       try {
         results = await gradeGroup({
@@ -713,6 +728,12 @@ async function scheduleTick() {
         markRan(db, key);
         launch({ reason: `mốc chấm ${fmtSlot(slot)}`, realtime: true });
       }
+    }
+    // 2b) Khung thả phanh (đêm): còn bài chờ → chạy đợt chấm ngay, xong đợt này thì đợt sau nhặt tiếp bài mới
+    if (inOpenHours(now) && !isRunning('all') && now - openLaunchedAt > 60_000
+      && db.prepare("SELECT 1 FROM submissions WHERE grading_status='scheduled' LIMIT 1").get()) {
+      openLaunchedAt = now;
+      launch({ reason: 'khung chấm liên tục ban đêm', realtime: true });
     }
     // 3) Trước hạn nộp N phút: chấm riêng các bài đang chờ của bài tập đó
     const dues = db.prepare(`SELECT DISTINCT h.id, h.due_date FROM homework h JOIN submissions s ON s.homework_id=h.id

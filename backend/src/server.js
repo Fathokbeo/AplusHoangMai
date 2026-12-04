@@ -81,3 +81,8 @@ app.listen(PORT, () => {
   console.log(`✅ Server chạy tại http://localhost:${PORT}`);
   console.log(`📚 APLUS HOÀNG MAI - Trung tâm Giáo dục`);
 });
+
+// Lỗi bất đồng bộ không ai bắt (vd trong lúc chấm AI) → ghi log thay vì làm sập cả server giữa đợt chấm
+process.on('unhandledRejection', (reason) => {
+  console.error('[unhandledRejection]', reason && reason.stack ? reason.stack : reason);
+});
