@@ -29,3 +29,7 @@ backend/test-tmp/
 .DS_Store
 Thumbs.db
 .delegate/
+
+# graphify: đồ thị tri thức sinh tự động + hook chứa đường dẫn riêng của máy
+graphify-out/
+.claude/settings.json
