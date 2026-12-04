@@ -115,11 +115,12 @@ function markLimited(key, model, retryDelaySec, message) {
   recent.push(Date.now());
   st0.hits.set(model, recent);
   // Google ghi rõ hết lượt NGÀY (PerDay) → nghỉ tới lúc reset (lưu lại qua các lần khởi động lại).
-  // Không ghi rõ mà bị từ chối liên tục (≥3 lần / 10 phút) → nghỉ 15 phút rồi thử lại, KHÔNG coi là hết lượt ngày.
+  // Không ghi rõ mà bị từ chối liên tục (≥3 lần / 10 phút) → nghỉ 3 phút rồi thử lại, KHÔNG coi là hết lượt ngày
+  // (giới hạn/phút của Google hồi sau ~1 phút; nghỉ 15 phút từng làm cả hàng chờ đứng ~20 phút).
   if (daily) until = Math.max(until, nextPacificMidnight());
-  else if (recent.length >= 3) until = Math.max(until, Date.now() + 15 * 60_000);
+  else if (recent.length >= 3) until = Math.max(until, Date.now() + 3 * 60_000);
   const st = state(key);
-  const reason = daily ? 'hết lượt trong ngày' : recent.length >= 3 ? 'bị từ chối liên tục — nghỉ 15 phút' : 'chạm giới hạn/phút';
+  const reason = daily ? 'hết lượt trong ngày' : recent.length >= 3 ? 'bị từ chối liên tục — nghỉ 3 phút' : 'chạm giới hạn/phút';
   st.models.set(model, { until, reason });
   if (daily) saveLimit(key, model, until, reason);
   st.lastError = { at: Date.now(), model, message: String(message || '').slice(0, 160) };
