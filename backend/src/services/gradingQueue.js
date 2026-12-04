@@ -567,6 +567,11 @@ const isRunning = (key) => runningRuns.has(key);
 // một đợt khổng lồ (hàng trăm bài, cả tiếng) chạy xong.
 const runBatchMax = () => Math.max(10, Number(process.env.GRADING_RUN_MAX) || 60);
 
+// Còn cặp key × model chấm nào dùng được trong ~1 phút tới không (khung thả phanh ban đêm dùng để chạy tiếp)
+function modelsAvailableSoon() {
+  try { return aiKeys.nextAvailableAt(gradingModels()) <= Date.now() + 60_000; } catch { return true; }
+}
+
 async function runScheduledGrading({ homeworkId = null, reason = '', realtime = false } = {}) {
   const lockKey = homeworkId ? `hw:${homeworkId}` : 'all';
   if (runningRuns.has(lockKey)) return { skipped: true };
@@ -689,7 +694,9 @@ async function runScheduledGrading({ homeworkId = null, reason = '', realtime = 
     // không đợi vài nhóm chậm nhất của đợt chạy xong (trước đây cuối mỗi đợt ~15–20 phút phần lớn key ngồi không).
     const queueChunks = chunks.slice();
     let refilling = null;
-    const canRefill = () => !homeworkId && fast && inOpenHours(Date.now()) && graded > 0 && !(scheduledRetryAt > Date.now());
+    // Không dựa vào scheduledRetryAt (1 bài lỗi lẻ cũng đặt hẹn 10–30 phút → cả hàng đứng): chỉ dừng nhận thêm khi
+    // thật sự không còn cặp key × model nào dùng được trong 1 phút tới
+    const canRefill = () => !homeworkId && fast && inOpenHours(Date.now()) && graded > 0 && modelsAvailableSoon();
     const nextChunk = async () => {
       for (;;) {
         if (queueChunks.length) return queueChunks.shift();
@@ -771,7 +778,7 @@ async function scheduleTick() {
     }
     // 2b) Khung thả phanh (đêm): còn bài chờ → chạy đợt chấm ngay, xong đợt này thì đợt sau nhặt tiếp bài mới
     //     Đợt trước hết lượt mọi model (đã hẹn giờ chạy lại) → chờ tới giờ hẹn, không chạy vòng vô ích mỗi phút
-    if (inOpenHours(now) && !isRunning('all') && now - openLaunchedAt > 60_000 && !(scheduledRetryAt > now)
+    if (inOpenHours(now) && !isRunning('all') && now - openLaunchedAt > 60_000 && modelsAvailableSoon()
       && db.prepare("SELECT 1 FROM submissions WHERE grading_status='scheduled' LIMIT 1").get()) {
       openLaunchedAt = now;
       launch({ reason: 'khung chấm liên tục ban đêm', realtime: true });
