@@ -578,41 +578,57 @@ async function runScheduledGrading({ homeworkId = null, reason = '', realtime = 
   let graded = 0, failed = 0;
   let claimed = [];
   try {
-    // Bài giáo viên nộp hộ chấm TRƯỚC (giáo viên đang chờ), rồi tới bài nộp sớm hơn
-    const ids = db.prepare(`SELECT s.id FROM submissions s WHERE s.grading_status='scheduled'${homeworkId ? ' AND s.homework_id=?' : ''} ORDER BY (s.submitted_by IS NULL), s.submitted_at${homeworkId ? '' : ' LIMIT ?'}`)
-      .all(...(homeworkId ? [homeworkId] : [runBatchMax()])).map((r) => r.id);
-    const claim = db.prepare(`UPDATE ${K.table} SET grading_status='grading' WHERE id=? AND grading_status='scheduled'`);
-    claimed = ids.filter((id) => {
-      if (claim.run(id).changes !== 1) return false;
-      active.add(`hw:${id}`);
-      return true;
-    });
-    if (!claimed.length) return { graded: 0 };
-    console.log(`[grading-queue] 🗂️ Đợt chấm gom (${reason || 'thủ công'}${realtime ? ', gọi nhanh' : ''}): ${claimed.length} bài`);
+    const claimStmt = db.prepare(`UPDATE ${K.table} SET grading_status='grading' WHERE id=? AND grading_status='scheduled'`);
+    const seen = new Set(); // bài đã nhận trong đợt này (bài chấm hỏng quay về 'scheduled' không bị nhận lại ngay)
+    // Nhận bài + phân tích + chia nhóm. Bài giáo viên nộp hộ chấm TRƯỚC (giáo viên đang chờ), rồi tới bài nộp sớm hơn
+    const takeChunks = async (first) => {
+      const ids = db.prepare(`SELECT s.id FROM submissions s WHERE s.grading_status='scheduled'${homeworkId ? ' AND s.homework_id=?' : ''} ORDER BY (s.submitted_by IS NULL), s.submitted_at${homeworkId ? '' : ' LIMIT ?'}`)
+        .all(...(homeworkId ? [homeworkId] : [runBatchMax() + seen.size])).map((r) => r.id).filter((id) => !seen.has(id)).slice(0, homeworkId ? undefined : runBatchMax());
+      const got = ids.filter((id) => {
+        if (claimStmt.run(id).changes !== 1) return false;
+        seen.add(id);
+        active.add(`hw:${id}`);
+        claimed.push(id);
+        return true;
+      });
+      if (!got.length) return [];
+      console.log(`[grading-queue] 🗂️ ${first ? 'Đợt chấm gom' : 'Đợt chấm gom — nhận thêm'} (${reason || 'thủ công'}${realtime ? ', gọi nhanh' : ''}): ${got.length} bài`);
 
-    // Phân tích từng bài; bài nào không còn cần AI thì lưu luôn
-    const items = [];
-    for (const id of claimed) {
-      const pre = precheck(K, 'hw', id, false);
-      if (!pre.sub) continue;
-      try {
-        const ctx = await analyze('hw', K, pre.sub, id);
-        if (!ctx.needAi) { finalize('hw', K, pre.sub, id, ctx, null); graded++; continue; }
-        items.push({ id, sub: pre.sub, ctx });
-      } catch (err) {
-        handleFail('hw', K, pre.sub, id, err, { scheduled: true });
-        failed++;
+      // Phân tích từng bài; bài nào không còn cần AI thì lưu luôn
+      const items = [];
+      for (const id of got) {
+        const pre = precheck(K, 'hw', id, false);
+        if (!pre.sub) continue;
+        try {
+          const ctx = await analyze('hw', K, pre.sub, id);
+          if (!ctx.needAi) { finalize('hw', K, pre.sub, id, ctx, null); graded++; active.delete(`hw:${id}`); continue; }
+          items.push({ id, sub: pre.sub, ctx });
+        } catch (err) {
+          handleFail('hw', K, pre.sub, id, err, { scheduled: true });
+          failed++;
+          active.delete(`hw:${id}`);
+        }
       }
-    }
 
-    // Nhóm: cùng bài tập + cùng phạm vi chấm + cùng thang điểm phần AI → chia mỗi nhóm tối đa N học sinh
-    const groups = new Map();
-    items.forEach((it) => {
-      const key = [it.sub.hw_id, it.sub.answer_file, it.ctx.aiMax, JSON.stringify(it.ctx.scope)].join('|');
-      if (!groups.has(key)) groups.set(key, []);
-      groups.get(key).push(it);
-    });
-    const chunks = [];
+      // Nhóm: cùng bài tập + cùng phạm vi chấm + cùng thang điểm phần AI → chia mỗi nhóm tối đa N học sinh
+      const groups = new Map();
+      items.forEach((it) => {
+        const key = [it.sub.hw_id, it.sub.answer_file, it.ctx.aiMax, JSON.stringify(it.ctx.scope)].join('|');
+        if (!groups.has(key)) groups.set(key, []);
+        groups.get(key).push(it);
+      });
+      const out = [];
+      // Số bài mỗi lượt gọi:
+      //  • đợt ƯU TIÊN: chia đều số bài cho số chỗ đang có → nhiều key thì mỗi lượt ít bài (có thể 1 bài/lượt),
+      //    ít key thì gộp nhiều hơn; tối đa GRADING_FAST_GROUP_MAX (mặc định 3 — mức đã đo vẫn chấm chuẩn);
+      //  • đợt THƯỜNG (gọi Batch, khi có): giữ GRADING_GROUP_SIZE (mặc định 3) để tiết kiệm lượt gọi.
+      const fastMax = Math.max(1, Math.min(5, Number(process.env.GRADING_FAST_GROUP_MAX) || 3));
+      const n = fast ? Math.max(1, Math.min(fastMax, Math.ceil(items.length / slots))) : groupSize();
+      groups.forEach((list) => { for (let i = 0; i < list.length; i += n) out.push(list.slice(i, i + n)); });
+      console.log(`[grading-queue] Chia ${items.length} bài → ${out.length} lượt gọi × ≤${n} bài, ${usable} key còn lượt${fast ? ' (ưu tiên)' : ''}`);
+      return out;
+    };
+
     // Số "chỗ" chạy cùng lúc = số key còn lượt model mạnh × số nhóm mỗi key gánh (GRADING_PARALLEL_PER_KEY, mặc định 2)
     const usable = Math.max(...gradingModels().map((m) => aiKeys.keysFor(m, { rotate: false }).length), 1);
     const perKey = Math.max(1, Number(process.env.GRADING_PARALLEL_PER_KEY) || 2);
@@ -624,16 +640,13 @@ async function runScheduledGrading({ homeworkId = null, reason = '', realtime = 
     // Mặc định: mỗi key còn lượt 1 nhóm chạy cùng lúc (14 key → 14 nhóm). Mỗi cặp key × model chỉ 1 lượt cùng lúc
     // (aiKeys.busy) nên nhóm nào thấy model chính đang bận / hết lượt thì dùng model mạnh kế tiếp trên key rảnh.
     const slots = Math.max(1, Math.min(maxPar, usable * perKey));
-    // Số bài mỗi lượt gọi:
-    //  • đợt ƯU TIÊN: chia đều số bài cho số chỗ đang có → nhiều key thì mỗi lượt ít bài (có thể 1 bài/lượt),
-    //    ít key thì gộp nhiều hơn; tối đa GRADING_FAST_GROUP_MAX (mặc định 3 — mức đã đo vẫn chấm chuẩn);
-    //  • đợt THƯỜNG (gọi Batch, khi có): giữ GRADING_GROUP_SIZE (mặc định 3) để tiết kiệm lượt gọi.
-    const fastMax = Math.max(1, Math.min(5, Number(process.env.GRADING_FAST_GROUP_MAX) || 3));
-    const n = fast ? Math.max(1, Math.min(fastMax, Math.ceil(items.length / slots))) : groupSize();
-    groups.forEach((list) => { for (let i = 0; i < list.length; i += n) chunks.push(list.slice(i, i + n)); });
-    console.log(`[grading-queue] Chia ${items.length} bài → ${chunks.length} lượt gọi × ≤${n} bài, ${usable} key còn lượt${fast ? ' (ưu tiên)' : ''}`);
+
+    const chunks = await takeChunks(true);
+    if (!claimed.length) return { graded: 0 };
+    let groupsRun = 0;
 
     const runChunk = async (chunk) => {
+      groupsRun++;
       // Đợt thường nhường đợt ưu tiên: chờ các đợt ưu tiên chấm xong mới gọi tiếp (không tranh lượt / key)
       while (!fast && priorityActive > 0) await new Promise((r) => setTimeout(r, 5000));
       const first = chunk[0];
@@ -666,17 +679,29 @@ async function runScheduledGrading({ homeworkId = null, reason = '', realtime = 
           handleFail('hw', K, it.sub, it.id, (r && r.error) || new Error('Không có kết quả'), { scheduled: true, fast });
           failed++;
         }
+        // Xong bài này → bỏ khỏi "đang chấm" ngay (đợt ban đêm chạy hàng giờ; giáo viên bấm chấm lại vẫn nhận)
+        active.delete(`hw:${it.id}`);
       });
     };
-    // Chạy SONG SONG nhiều nhóm để có điểm nhanh: mỗi key gánh tối đa GRADING_PARALLEL_PER_KEY nhóm cùng lúc
-    // (mặc định 2; mỗi nhóm = 2 lượt gọi song song), tổng tối đa GRADING_MAX_PARALLEL (mặc định 6). Các nhóm
-    // được xoay vòng sang key khác nhau (aiKeys.keysFor) để không dồn token/phút (TPM), lượt/phút (RPM) vào
-    // 1 key; chạm giới hạn phút thì tự đổi key hoặc chờ vài chục giây (geminiClient.generateJson).
-    const parallel = Math.max(1, Math.min(slots, chunks.length));
+    // Chạy SONG SONG nhiều nhóm (mỗi nhóm = 2 lượt gọi song song để đối chiếu). Các nhóm được xoay vòng sang key
+    // khác nhau (aiKeys.keysFor); chạm giới hạn phút / quá tải thì tự đổi key, đổi model (geminiClient.generateJson).
+    // Đợt chung ban đêm (khung thả phanh): phát hết nhóm của đợt mà còn bài chờ → làn nào rảnh thì NHẬN THÊM bài ngay,
+    // không đợi vài nhóm chậm nhất của đợt chạy xong (trước đây cuối mỗi đợt ~15–20 phút phần lớn key ngồi không).
     const queueChunks = chunks.slice();
-    await Promise.all(Array.from({ length: parallel }, async () => { while (queueChunks.length) await runChunk(queueChunks.shift()); }));
-    console.log(`[grading-queue] 🗂️ Xong đợt chấm gom (${parallel} nhóm chạy song song): ${graded} bài đã chấm, ${failed} bài chưa chấm được (${chunks.length} lượt nhóm)`);
-    return { graded, failed, groups: chunks.length };
+    let refilling = null;
+    const canRefill = () => !homeworkId && fast && inOpenHours(Date.now()) && graded > 0 && !(scheduledRetryAt > Date.now());
+    const nextChunk = async () => {
+      for (;;) {
+        if (queueChunks.length) return queueChunks.shift();
+        if (!canRefill()) return null;
+        if (!refilling) refilling = takeChunks(false).then((cs) => { queueChunks.push(...cs); return cs.length; }).finally(() => { refilling = null; });
+        if (!(await refilling) && !queueChunks.length) return null;
+      }
+    };
+    const parallel = canRefill() || fast ? slots : Math.max(1, Math.min(slots, chunks.length));
+    await Promise.all(Array.from({ length: parallel }, async () => { for (let c = await nextChunk(); c; c = await nextChunk()) await runChunk(c); }));
+    console.log(`[grading-queue] 🗂️ Xong đợt chấm gom (${parallel} nhóm chạy song song): ${graded} bài đã chấm, ${failed} bài chưa chấm được (${groupsRun} lượt nhóm)`);
+    return { graded, failed, groups: groupsRun };
   } finally {
     claimed.forEach((id) => active.delete(`hw:${id}`));
     runningRuns.delete(lockKey);
