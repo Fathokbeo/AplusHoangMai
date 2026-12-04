@@ -147,6 +147,12 @@ function isKeyError(err) {
 // lần lượt từng KEY còn lượt. Key chạm giới hạn → ghi lại thời điểm dùng lại được rồi đổi key ngay; hết
 // key cho model này → sang model tiếp theo. Tất cả đang chờ ngắn (giới hạn/phút) → đợi rồi thử lại.
 // Trả về { json, model, usage, key (đã che) }.
+// Model đang quá tải (503 của Google, chung cho mọi key) → mọi nhóm chấm bỏ qua model đó một lúc, dùng ngay model
+// kế tiếp, thay vì từng nhóm tự chờ 10+20+40 giây rồi mới đổi (05/12/2026: 3.8-flash/3.7-flash quá tải cả đêm).
+const overloadedUntil = new Map();
+const OVERLOAD_COOLDOWN_MS = () => Math.max(10_000, Number(process.env.GEMINI_OVERLOAD_COOLDOWN_MS) || 120_000);
+const modelOverloaded = (model) => (overloadedUntil.get(model) || 0) > Date.now();
+
 async function generateJson(models, parts, opts = {}) {
   let lastErr;
   const overloadRetries = opts.overloadRetries ?? 3;
@@ -154,7 +160,9 @@ async function generateJson(models, parts, opts = {}) {
   const busyUntil = Date.now() + 10 * 60_000; // chờ key rảnh tối đa 10 phút (không tính vào 3 vòng thử)
   for (let round = 0; round < 3; round++) {
     let skippedBusy = false;
+    let skippedOverload = false;
     for (const model of models) {
+      if (models.length > 1 && modelOverloaded(model)) { skippedOverload = true; continue; }
       let overloadTries = 0;
       let modelBroken = false;
       for (const key of keys.keysFor(model)) {
@@ -183,7 +191,14 @@ async function generateJson(models, parts, opts = {}) {
             }
             if (!isRetryableModelError(err)) throw err;
             const overloaded = /503|overloaded|UNAVAILABLE|high demand/i.test(String(err.message));
-            // Quá tải là của MODEL (đổi key không giúp gì) → chờ 10s, 20s, 40s rồi thử lại; vẫn không được → model khác
+            // Quá tải là của MODEL (đổi key không giúp gì). Còn model khác → đánh dấu model này quá tải cho mọi nhóm,
+            // sang model kế tiếp ngay. Chỉ còn 1 model → chờ 10s, 20s, 40s rồi thử lại.
+            if (overloaded && models.length > 1) {
+              overloadedUntil.set(model, Date.now() + OVERLOAD_COOLDOWN_MS());
+              console.warn(`[gemini] ${model} quá tải → tạm bỏ model này ${Math.round(OVERLOAD_COOLDOWN_MS() / 1000)}s, dùng model kế tiếp`);
+              modelBroken = true;
+              break;
+            }
             if (overloaded && overloadTries < overloadRetries) {
               const wait = 10_000 * 2 ** overloadTries++;
               console.warn(`[gemini] ${model} quá tải → chờ ${wait / 1000}s thử lại`);
@@ -199,8 +214,10 @@ async function generateJson(models, parts, opts = {}) {
       }
     }
     // Mọi cặp còn lượt đều đang bận (nhóm khác đang chạy) → chờ chút rồi thử lại, không tính là 1 vòng thử
-    if (skippedBusy && Date.now() < busyUntil) {
-      await new Promise((res) => setTimeout(res, 3000));
+    if ((skippedBusy || skippedOverload) && Date.now() < busyUntil) {
+      // skippedOverload: mọi model còn lại đều đang quá tải → chờ model sớm hết "tạm bỏ" nhất (tối đa 30s)
+      const soonest = Math.min(...models.map((m) => overloadedUntil.get(m) || 0).filter((t) => t > Date.now()), Date.now() + 30_000);
+      await new Promise((res) => setTimeout(res, skippedBusy ? 3000 : Math.max(1000, soonest - Date.now())));
       round -= 1;
       continue;
     }
@@ -212,7 +229,7 @@ async function generateJson(models, parts, opts = {}) {
       await new Promise((res) => setTimeout(res, wait + 500));
     }
   }
-  const err = lastErr || new Error('Không có model/key nào để gọi');
+  const err = lastErr || new Error(models.some(modelOverloaded) ? '503 UNAVAILABLE: mọi model đang quá tải' : 'Không có model/key nào để gọi');
   if (isQuotaError(err) || models.every((m) => !keys.keysFor(m).length)) {
     err.quota = true;
     err.retryAt = keys.nextAvailableAt(models);
