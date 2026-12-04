@@ -98,7 +98,7 @@ async function renderPdfPages(filePath) {
 // Giải mã 1 ảnh điện thoại 12MP tốn ~48MB RAM. Đợt chấm gom chạy nhiều nhóm song song, mỗi nhóm giải mã cả
 // chục ảnh cùng lúc → vài GB RAM → VPS giết tiến trình giữa đợt chấm, bài nằm "chờ chấm" mãi (lỗi 03–04/12/2026).
 // Mọi việc đọc/vẽ ảnh đi qua hàng đợi này; gọi AI vẫn song song bình thường. GRADING_IMAGE_CONCURRENCY (mặc định 1).
-const IMAGE_SLOTS = Math.max(1, Number(process.env.GRADING_IMAGE_CONCURRENCY) || 1);
+const IMAGE_SLOTS = Math.max(1, Number(process.env.GRADING_IMAGE_CONCURRENCY) || 2); // mỗi việc chạy trong tiến trình con riêng (~300MB lúc cao nhất)
 let imageActive = 0;
 const imageWaiters = [];
 async function withImageSlot(fn) {

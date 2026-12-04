@@ -6,12 +6,40 @@
 //
 // Giới hạn của Google tính theo (project của key × model): hết lượt model A ở key 1 thì key 2 vẫn dùng
 // model A được, và key 1 vẫn dùng model B được → ghi "thời điểm dùng lại được" cho TỪNG cặp key × model.
-// Trạng thái giữ trong bộ nhớ (khởi động lại server thì thử lại từ đầu — Google sẽ báo lại nếu vẫn hết).
+// Trạng thái giữ trong bộ nhớ; riêng "hết lượt trong ngày" được lưu ra file data/ai-key-limits.json để server
+// khởi động lại (mỗi lần deploy) không phải thử lại từng key — mỗi lần thử hỏng là gửi cả chục MB ảnh, mất 20–40 giây.
+
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const LIMITS_FILE = path.join(__dirname, '../../data/ai-key-limits.json');
+const keyId = (key) => crypto.createHash('sha256').update(String(key)).digest('hex').slice(0, 16); // không lưu key thật
+let savedLimits = null; // keyId → { model → { until, reason } }
+function loadSaved() {
+  if (savedLimits) return savedLimits;
+  try { savedLimits = JSON.parse(fs.readFileSync(LIMITS_FILE, 'utf8')) || {}; } catch { savedLimits = {}; }
+  return savedLimits;
+}
+function saveLimit(key, model, until, reason) {
+  const all = loadSaved();
+  const now = Date.now();
+  for (const id of Object.keys(all)) {
+    for (const m of Object.keys(all[id])) if (!(all[id][m].until > now)) delete all[id][m];
+    if (!Object.keys(all[id]).length) delete all[id];
+  }
+  (all[keyId(key)] = all[keyId(key)] || {})[model] = { until, reason };
+  try { fs.mkdirSync(path.dirname(LIMITS_FILE), { recursive: true }); fs.writeFileSync(LIMITS_FILE, JSON.stringify(all)); } catch { /* không ghi được thì thôi */ }
+}
 
 const keyState = new Map(); // key → { bad: { until, reason }, models: Map(model → { until, reason }), calls, lastOk, lastError, batchOffUntil }
 
 function state(key) {
-  if (!keyState.has(key)) keyState.set(key, { bad: null, models: new Map(), calls: 0, lastOk: null, lastError: null, batchOffUntil: 0 });
+  if (!keyState.has(key)) {
+    const models = new Map();
+    const saved = loadSaved()[keyId(key)] || {};
+    for (const [m, v] of Object.entries(saved)) if (v && v.until > Date.now()) models.set(m, v);
+    keyState.set(key, { bad: null, models, calls: 0, lastOk: null, lastError: null, batchOffUntil: 0 });
+  }
   return keyState.get(key);
 }
 
@@ -86,7 +114,9 @@ function markLimited(key, model, retryDelaySec, message) {
   st0.hits.set(model, recent);
   if (daily || recent.length >= 3) until = Math.max(until, nextPacificMidnight());
   const st = state(key);
-  st.models.set(model, { until, reason: until - Date.now() > 3600_000 ? 'hết lượt trong ngày' : 'chạm giới hạn/phút' });
+  const reason = until - Date.now() > 3600_000 ? 'hết lượt trong ngày' : 'chạm giới hạn/phút';
+  st.models.set(model, { until, reason });
+  if (until - Date.now() > 3600_000) saveLimit(key, model, until, reason);
   st.lastError = { at: Date.now(), model, message: String(message || '').slice(0, 160) };
 }
 
