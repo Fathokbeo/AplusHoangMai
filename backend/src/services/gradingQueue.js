@@ -747,11 +747,16 @@ function recoverOrphans() {
     const rows = db.prepare(`SELECT id FROM ${K.table} WHERE grading_status='grading'`).all();
     const orphans = rows.filter((r) => !active.has(`${kind}:${r.id}`));
     if (!orphans.length) continue;
-    const reset = db.prepare(`UPDATE ${K.table} SET grading_status='pending' WHERE id=? AND grading_status='grading'`);
-    orphans.forEach((r) => reset.run(r.id));
+    // Bài tập (hw) chấm gom → về thẳng 'scheduled' cho đợt chạy lại nhặt. Trước đây về 'pending': bài đã đủ số lần
+    // thử thì không bao giờ được quét lại → giáo viên thấy "Đang chấm..." mãi. Đủ số lần thử → 'failed' (giáo viên
+    // thấy "Lỗi", bấm chấm lại / chấm tay).
+    const hwDaily = kind === 'hw' && scheduleMode() === 'daily';
+    const reset = db.prepare(`UPDATE ${K.table} SET grading_status=CASE WHEN COALESCE(grading_attempts,0) >= ? THEN 'failed' ELSE ? END
+      WHERE id=? AND grading_status='grading'`);
+    orphans.forEach((r) => reset.run(MAX_ATTEMPTS, hwDaily ? 'scheduled' : 'pending', r.id));
     // Bài tập (hw) chấm gom: đợt chấm bị cắt ngang → hẹn chạy lại sau ~1,5 phút (lúc đó bài đã về 'scheduled'),
     // không bắt chờ tới mốc chấm hôm sau
-    if (kind === 'hw' && scheduleMode() === 'daily') {
+    if (hwDaily) {
       scheduledRetryAt = scheduledRetryAt ? Math.min(scheduledRetryAt, Date.now() + 90_000) : Date.now() + 90_000;
       scheduledRetryFast = true;
     }
@@ -781,11 +786,24 @@ function startGradingWorker() {
     // Các bài bị treo ở trạng thái 'grading' từ lần chạy trước → recoverOrphans (trong sweepPending) đưa lại 'pending'.
     // Sửa dữ liệu cũ: trước đây mỗi lần server tắt giữa đợt chấm bị tính 1 lần thử → bài 'pending' đã hết lượt thử
     // không bao giờ được quét lại, giáo viên thấy "Đang chấm..." mãi. Cho các bài này thêm 1 lần chấm thật.
+    // Lúc khởi động chưa có bài nào đang chấm thật → mọi bài 'grading' đều là mồ côi. Bài chờ / đang chấm đã gần hết
+    // lượt thử (phần lớn do server sập hết RAM giữa đợt — đã sửa) → cho thêm vài lần thử để khỏi kẹt / báo lỗi oan.
     Object.values(KINDS).forEach((K) => {
-      const n = db.prepare(`UPDATE ${K.table} SET grading_attempts=? WHERE grading_status='pending' AND COALESCE(grading_attempts,0) >= ?`)
-        .run(MAX_ATTEMPTS - 1, MAX_ATTEMPTS).changes;
-      if (n) console.warn(`[grading-queue] ♻️ ${n} bài ${K.table} kẹt "đang chấm" (hết lượt thử) → chấm lại`);
+      const n = db.prepare(`UPDATE ${K.table} SET grading_attempts=? WHERE grading_status IN ('pending','grading','scheduled') AND COALESCE(grading_attempts,0) >= ?`)
+        .run(MAX_ATTEMPTS - 3, MAX_ATTEMPTS - 1).changes;
+      if (n) console.warn(`[grading-queue] ♻️ ${n} bài ${K.table} kẹt "đang chấm" (gần hết lượt thử) → chấm lại`);
     });
+    // Bài tập chấm gom: bài còn 'pending' / 'grading' (bị cắt ngang) → về 'scheduled' và chạy bù ngay 1 đợt, không bắt
+    // chờ tới mốc chấm sau (tránh dồn hàng trăm bài qua các lần server khởi động lại)
+    if (scheduleMode() === 'daily') {
+      db.prepare("UPDATE submissions SET grading_status='scheduled' WHERE grading_status IN ('pending','grading')").run();
+      const waiting = db.prepare("SELECT COUNT(*) c FROM submissions WHERE grading_status='scheduled'").get().c;
+      if (waiting) {
+        scheduledRetryAt = Date.now() + 60_000;
+        scheduledRetryFast = true;
+        console.warn(`[grading-queue] ${waiting} bài tập đang chờ chấm → chạy bù 1 đợt sau 1 phút`);
+      }
+    }
     sweepPending();
     setInterval(sweepPending, SWEEP_INTERVAL_MS);
     // Lịch chấm gom: kiểm tra mỗi phút (và ngay khi khởi động — chạy bù nếu server ngủ đúng giờ chấm)

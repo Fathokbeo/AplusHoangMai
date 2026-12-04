@@ -36,7 +36,7 @@ export default function TeachingOverview({ onLoad, replaceDeadlines }: { onLoad?
     <div>
       {ov.ai_pending > 0 && (
         <div style={{ display: 'flex', alignItems: 'center', gap: 10, background: '#E3F2FD', color: '#1565C0', borderRadius: 10, padding: '0.7rem 1rem', marginBottom: 18, fontSize: '0.9rem' }}>
-          <Bot size={18} /> AI đang chấm <strong>{ov.ai_pending}</strong> bài nộp — điểm sẽ tự cập nhật.
+          <Bot size={18} /> Có <strong>{ov.ai_pending}</strong> bài nộp đang chờ / đang được AI chấm — điểm sẽ tự cập nhật.
         </div>
       )}
 
@@ -67,7 +67,7 @@ export default function TeachingOverview({ onLoad, replaceDeadlines }: { onLoad?
                       </div>
                       <SubmitProgress submitted={h.submitted} total={h.total} muted={passed} />
                     </div>
-                    {h.to_grade > 0 && <span className="badge badge-orange" style={{ whiteSpace: 'nowrap' }}>{h.to_grade} chờ chấm</span>}
+                    {h.to_grade > 0 && <span className="badge badge-orange" style={{ whiteSpace: 'nowrap' }}>{h.to_grade} chờ GV chấm</span>}
                     <ChevronRight size={18} color="#CCC" />
                   </Link>
                 );
@@ -91,7 +91,7 @@ export default function TeachingOverview({ onLoad, replaceDeadlines }: { onLoad?
                       <div className="list-row-sub">{h.class_title} · <span style={{ color: urgencyColor(left), fontWeight: 600 }}>còn {formatDeadlineRemaining(left)}</span></div>
                       <SubmitProgress submitted={h.submitted} total={h.total} />
                     </div>
-                    {h.to_grade > 0 && <span className="badge badge-orange" style={{ whiteSpace: 'nowrap' }}>{h.to_grade} chờ chấm</span>}
+                    {h.to_grade > 0 && <span className="badge badge-orange" style={{ whiteSpace: 'nowrap' }}>{h.to_grade} chờ GV chấm</span>}
                     <ChevronRight size={18} color="#CCC" />
                   </Link>
                 );
@@ -124,7 +124,8 @@ export default function TeachingOverview({ onLoad, replaceDeadlines }: { onLoad?
                       {left !== null && <> · hạn gần nhất <span style={{ color: urgencyColor(left), fontWeight: 600 }}>còn {formatDeadlineRemaining(left)}</span></>}
                     </div>
                   </div>
-                  {c.to_grade > 0 && <span className="badge badge-orange" style={{ whiteSpace: 'nowrap' }}>{c.to_grade} chờ chấm</span>}
+                  {c.ai_waiting > 0 && <span className="badge badge-blue" style={{ whiteSpace: 'nowrap' }} title="Bài nộp đang chờ / đang được AI chấm — điểm sẽ tự cập nhật">{c.ai_waiting} chờ AI chấm</span>}
+                  {c.to_grade > 0 && <span className="badge badge-orange" style={{ whiteSpace: 'nowrap' }} title="Bài cần giáo viên chấm tay: bài tập chưa có đáp án, hoặc AI chấm lỗi nhiều lần (bấm chấm lại / chấm tay)">{c.to_grade} chờ GV chấm</span>}
                   <ChevronRight size={18} color="#CCC" />
                 </Link>
               );

@@ -128,7 +128,7 @@ router.get('/overview', (req, res) => {
   `).all(...p);
   const aiPending = db.prepare(`
     SELECT COUNT(*) c FROM submissions s JOIN homework h ON s.homework_id=h.id JOIN classes cl ON h.class_id=cl.id
-    WHERE cl.active=1 AND s.grading_status IN ('pending','grading')${own}
+    WHERE cl.active=1 AND s.grading_status IN ('pending','grading','scheduled')${own}
   `).get(...p).c;
   const hwCols = `h.id, h.title, h.due_date, cl.id class_id, cl.title class_title,
       (SELECT COUNT(*) FROM class_students cs JOIN users u ON u.id=cs.student_id WHERE cs.class_id=cl.id AND u.active=1) total,
@@ -153,6 +153,8 @@ router.get('/overview', (req, res) => {
       (SELECT COUNT(*) FROM homework h WHERE h.class_id=cl.id) homework_count,
       (SELECT COUNT(*) FROM submissions s JOIN homework h ON s.homework_id=h.id
         WHERE h.class_id=cl.id AND s.score IS NULL AND (s.grading_status IS NULL OR s.grading_status='failed')) to_grade,
+      (SELECT COUNT(*) FROM submissions s JOIN homework h ON s.homework_id=h.id
+        WHERE h.class_id=cl.id AND s.grading_status IN ('pending','grading','scheduled')) ai_waiting,
       (SELECT MIN(h.due_date) FROM homework h WHERE h.class_id=cl.id AND h.due_date>=?) next_due
     FROM classes cl LEFT JOIN courses co ON cl.course_id=co.id
     WHERE cl.active=1${own}

@@ -34,11 +34,12 @@ function fallbackModels() {
   const env = envList('GEMINI_FALLBACK_MODELS');
   return (env.length ? env : DEFAULT_FALLBACK_MODELS).filter((m) => !strong.includes(m));
 }
-// Tầng CHÍNH XÁC NHẤT (đã đo sát điểm giáo viên nhất): hàng đợi chỉ chấm bằng tầng này; model này quá tải /
-// hết lượt thì HOÃN bài (chờ vài phút → vài giờ) thay vì hạ ngay xuống model yếu hơn. Ghi đè: GEMINI_PRECISE_MODELS.
+// Tầng hàng đợi được dùng ngay: toàn bộ tầng MẠNH (model chính xác nhất đứng đầu, hết lượt thì sang model mạnh
+// kế tiếp). Trước đây chỉ dùng 1 model chính → model đó có rất ít lượt miễn phí/ngày nên bài bị hoãn dồn hàng trăm.
+// Chỉ khi hết cả tầng mạnh mới hoãn bài rồi mới dùng tầng dự phòng. Ghi đè: GEMINI_PRECISE_MODELS.
 function preciseModels() {
   const env = envList('GEMINI_PRECISE_MODELS');
-  return env.length ? env : strongModels().slice(0, 1);
+  return env.length ? env : strongModels();
 }
 // Toàn bộ thứ tự dùng khi chấm: tầng mạnh trước, tầng dự phòng sau
 function gradingModels() {
