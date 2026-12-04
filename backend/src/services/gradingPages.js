@@ -148,13 +148,13 @@ function preparePagesIsolated(filePaths) {
       child = require('child_process').fork(WORKER, [], { serialization: 'advanced', stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
     } catch (e) { reject(e); return; }
     const finish = (fn, v) => { if (done) return; done = true; clearTimeout(timer); try { child.kill(); } catch { /* đã thoát */ } fn(v); };
-    const timer = setTimeout(() => finish(reject, new Error('Xử lý ảnh bài làm quá lâu')), 180_000);
+    const timer = setTimeout(() => finish(reject, Object.assign(new Error('Xử lý ảnh bài làm quá lâu'), { childCrash: true })), 180_000);
     child.on('message', (m) => {
       if (m && m.ok) finish(resolve, m.pages.map((p) => ({ ...p, jpeg: Buffer.from(p.jpeg) })));
       else finish(reject, Object.assign(new Error((m && m.error) || 'Lỗi xử lý ảnh'), { imageWorker: true }));
     });
     child.on('error', (e) => finish(reject, e));
-    child.on('exit', (code, sig) => finish(reject, new Error(`Tiến trình xử lý ảnh dừng (${sig || code})`)));
+    child.on('exit', (code, sig) => finish(reject, Object.assign(new Error(`Tiến trình xử lý ảnh dừng (${sig || code})`), { childCrash: true })));
     child.send({ filePaths });
   });
 }
@@ -166,7 +166,17 @@ function preparePages(filePaths) {
       return await preparePagesIsolated(filePaths);
     } catch (e) {
       if (e.imageWorker) throw e; // lỗi thật của file ảnh → báo lỗi bài đó
-      console.warn('[grading-pages] tiến trình con xử lý ảnh lỗi → xử lý trong server:', e.message);
+      // Tiến trình con chết giữa chừng (SIGSEGV / quá lâu): KHÔNG làm lại trong server — cùng file đó sẽ làm sập
+      // luôn server (05/12/2026 04:11). Thử lại 1 lần trong tiến trình con mới, vẫn lỗi → chỉ bài đó báo lỗi.
+      if (e.childCrash) {
+        console.warn('[grading-pages] tiến trình con xử lý ảnh lỗi → thử lại 1 lần:', e.message, filePaths.map((f) => path.basename(f)).join(', '));
+        try { return await preparePagesIsolated(filePaths); } catch (e2) {
+          if (e2.imageWorker || e2.childCrash) throw Object.assign(new Error(`Không đọc được ảnh bài làm (${e2.message})`), { imageWorker: true });
+          throw e2;
+        }
+      }
+      // Không tạo được tiến trình con (fork lỗi) → làm ngay trong server như cũ
+      console.warn('[grading-pages] không chạy được tiến trình con xử lý ảnh → xử lý trong server:', e.message);
       return preparePagesRaw(filePaths);
     }
   });
