@@ -114,25 +114,61 @@ async function withImageSlot(fn) {
 
 // filePaths: các file bài nộp theo thứ tự học sinh tải lên.
 // Trả về [{ index (1..N), file (tên file gốc), filePage (trang trong file, 1-based), width, height, jpeg (Buffer) }]
-// Mỗi trang đổi sang JPEG NGAY để bỏ canvas (đỡ RAM), không giữ cả loạt canvas tới cuối.
+// Mỗi trang đổi sang JPEG NGAY để bỏ canvas, không giữ cả loạt canvas tới cuối.
+async function preparePagesRaw(filePaths) {
+  const pages = [];
+  const add = (file, filePage, canvas) => {
+    pages.push({ index: pages.length + 1, file, filePage, width: canvas.width, height: canvas.height, jpeg: canvas.toBuffer('image/jpeg', 88) });
+    canvas.width = 1; canvas.height = 1; // trả bộ nhớ ảnh lớn ngay
+  };
+  for (const fp of filePaths) {
+    const ext = path.extname(fp).toLowerCase();
+    if (ext === '.pdf') {
+      for (const p of await renderPdfPages(fp)) add(path.basename(fp), p.page, p.canvas);
+    } else {
+      const buf = fs.readFileSync(fp);
+      const img = await loadImage(buf);
+      const orient = (ext === '.jpg' || ext === '.jpeg') ? jpegOrientation(buf) : 1;
+      add(path.basename(fp), 1, drawOriented(img, orient, MAX_EDGE));
+    }
+  }
+  return pages;
+}
+
+// Giải mã ảnh chụp điện thoại (12MP ≈ 48MB/ảnh) trong TIẾN TRÌNH CON: xong bài là tiến trình con thoát, hệ điều
+// hành lấy lại toàn bộ RAM. Chạy ngay trong server thì bộ nhớ ảnh không được trả lại kịp → sau vài chục bài tiến
+// trình phình ~3,4GB, VPS (4GB, không swap) giết server giữa đợt chấm, bài nằm "Đang chấm" mãi (03–05/12/2026).
+// Tiến trình con lỗi / không chạy được → làm ngay trong server như cũ. GRADING_IMAGE_IN_PROCESS=1 để tắt.
+const WORKER = path.join(__dirname, 'gradingPagesWorker.js');
+function preparePagesIsolated(filePaths) {
+  return new Promise((resolve, reject) => {
+    let done = false;
+    let child;
+    try {
+      child = require('child_process').fork(WORKER, [], { serialization: 'advanced', stdio: ['ignore', 'inherit', 'inherit', 'ipc'] });
+    } catch (e) { reject(e); return; }
+    const finish = (fn, v) => { if (done) return; done = true; clearTimeout(timer); try { child.kill(); } catch { /* đã thoát */ } fn(v); };
+    const timer = setTimeout(() => finish(reject, new Error('Xử lý ảnh bài làm quá lâu')), 180_000);
+    child.on('message', (m) => {
+      if (m && m.ok) finish(resolve, m.pages.map((p) => ({ ...p, jpeg: Buffer.from(p.jpeg) })));
+      else finish(reject, Object.assign(new Error((m && m.error) || 'Lỗi xử lý ảnh'), { imageWorker: true }));
+    });
+    child.on('error', (e) => finish(reject, e));
+    child.on('exit', (code, sig) => finish(reject, new Error(`Tiến trình xử lý ảnh dừng (${sig || code})`)));
+    child.send({ filePaths });
+  });
+}
+
 function preparePages(filePaths) {
   return withImageSlot(async () => {
-    const pages = [];
-    const add = (file, filePage, canvas) => pages.push({
-      index: pages.length + 1, file, filePage, width: canvas.width, height: canvas.height, jpeg: canvas.toBuffer('image/jpeg', 88),
-    });
-    for (const fp of filePaths) {
-      const ext = path.extname(fp).toLowerCase();
-      if (ext === '.pdf') {
-        for (const p of await renderPdfPages(fp)) add(path.basename(fp), p.page, p.canvas);
-      } else {
-        const buf = fs.readFileSync(fp);
-        const img = await loadImage(buf);
-        const orient = (ext === '.jpg' || ext === '.jpeg') ? jpegOrientation(buf) : 1;
-        add(path.basename(fp), 1, drawOriented(img, orient, MAX_EDGE));
-      }
+    if (process.env.GRADING_IMAGE_IN_PROCESS === '1') return preparePagesRaw(filePaths);
+    try {
+      return await preparePagesIsolated(filePaths);
+    } catch (e) {
+      if (e.imageWorker) throw e; // lỗi thật của file ảnh → báo lỗi bài đó
+      console.warn('[grading-pages] tiến trình con xử lý ảnh lỗi → xử lý trong server:', e.message);
+      return preparePagesRaw(filePaths);
     }
-    return pages;
   });
 }
 
@@ -305,7 +341,7 @@ function gradedPagesForStudent(raw) {
 }
 
 module.exports = {
-  preparePages,
+  preparePages, preparePagesRaw,
   // Vẽ kết quả lên ảnh cũng giải mã ảnh → cùng hàng đợi xử lý ảnh
   renderGradedPages: (...args) => withImageSlot(() => renderGradedPages(...args)),
   removeGradedFiles, gradedPagesForStudent, boxToRect, GRADED_DIR };
