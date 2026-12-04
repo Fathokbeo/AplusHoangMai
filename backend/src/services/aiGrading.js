@@ -385,7 +385,9 @@ ${hasAnswerFile ? '\nTài liệu đính kèm ngay sau đây là FILE ĐÁP ÁN /
     });
     s.pages.forEach((p) => {
       parts.push({ text: `${pageLabel(p)}:` });
-      parts.push({ inlineData: { mimeType: 'image/jpeg', data: p.jpeg.toString('base64') } });
+      // base64 tạo 1 lần cho mỗi trang, dùng chung cho 2 lượt chấm đối chiếu và mọi lần thử lại (đỡ RAM)
+      if (!p.b64) p.b64 = p.jpeg.toString('base64');
+      parts.push({ inlineData: { mimeType: 'image/jpeg', data: p.b64 } });
     });
     return parts;
   };

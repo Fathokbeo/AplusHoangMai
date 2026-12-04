@@ -32,6 +32,28 @@ function postJson(url, key, payload, timeoutMs) {
 
 const keys = require('./aiKeys');
 
+// ── Chốt RAM: mỗi lượt gọi chấm giữ thân yêu cầu cả chục MB (ảnh base64). Nhiều nhóm chạy song song + thử lại
+// khi quá tải → V8 chưa kịp dọn rác, tiến trình phình ~3GB, VPS 4GB (không swap) giết server (05/12/2026).
+// Trước mỗi lượt gọi: RAM tiến trình vượt GEMINI_RSS_SOFT_MB (mặc định 1400) → dọn rác chủ động, vẫn cao thì chờ.
+let forceGc = typeof global.gc === 'function' ? global.gc : null;
+if (!forceGc) {
+  try { require('v8').setFlagsFromString('--expose_gc'); forceGc = require('vm').runInNewContext('gc'); } catch { forceGc = null; }
+}
+// Đo bộ nhớ đang thực sự dùng (heap JS + Buffer ảnh), không đo RSS: RSS không tụt ngay sau khi dọn rác
+const rssMb = () => { const m = process.memoryUsage(); return (m.heapUsed + m.external) / 1048576; };
+async function memoryGate() {
+  const soft = Math.max(400, Number(process.env.GEMINI_RSS_SOFT_MB) || 1400);
+  if (rssMb() < soft) return;
+  const until = Date.now() + 5 * 60_000;
+  let warned = false;
+  while (Date.now() < until) {
+    if (forceGc) { try { forceGc(); } catch { /* bỏ qua */ } }
+    if (rssMb() < soft) return;
+    if (!warned) { warned = true; console.warn(`[gemini] RAM server ${Math.round(rssMb())}MB > ${soft}MB → tạm chờ trước khi gọi tiếp`); }
+    await new Promise((r) => setTimeout(r, 3000));
+  }
+}
+
 // Lỗi có nên thử model tiếp theo không: hết quota (429), quá tải (5xx), model bị gỡ / không có quyền (404/403).
 function isRetryableModelError(err) {
   if (err && err.retryable) return true;
@@ -101,9 +123,12 @@ function parseResponse(model, body) {
 async function generateOnce(model, parts, opts = {}, key = null) {
   const k = key || (keys.allKeys()[0] || {}).key;
   if (!k) throw new Error('Chưa có API key Gemini nào (thêm ở trang Admin → AI chấm bài, hoặc GEMINI_API_KEY)');
+  await memoryGate();
   let res;
   try {
-    res = await postJson(`${API}/${model}:generateContent`, k, JSON.stringify(buildRequest(model, parts, opts)), opts.timeoutMs || REQUEST_TIMEOUT_MS);
+    // Gửi dạng Buffer (UTF-8) — không giữ thêm bản chuỗi trong lúc upload chậm
+    const body = Buffer.from(JSON.stringify(buildRequest(model, parts, opts)), 'utf8');
+    res = await postJson(`${API}/${model}:generateContent`, k, body, opts.timeoutMs || REQUEST_TIMEOUT_MS);
   } catch (e) {
     const err = new Error(`${model}: ${e.message}`);
     err.retryable = true;
