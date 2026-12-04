@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import api from '../../lib/api';
+import { canGoBackInApp } from '../../lib/smartBack';
 import Modal from '../../components/Modal';
 import ScheduleGrid, { scheduleHasData } from '../../components/ScheduleGrid';
 import { normalizeSchedule } from '../../lib/assistantSchedule';
@@ -89,7 +90,7 @@ export default function AdminCourseDetail() {
 
   return (
     <div className="fade-in">
-      <button className="btn btn-ghost btn-sm" onClick={() => navigate('/admin/courses')} style={{ marginBottom: '1rem', gap: 6 }}>
+      <button className="btn btn-ghost btn-sm" onClick={() => (canGoBackInApp() ? navigate(-1) : navigate('/admin/courses'))} style={{ marginBottom: '1rem', gap: 6 }}>
         <ArrowLeft size={15} /> Quay lại
       </button>
 

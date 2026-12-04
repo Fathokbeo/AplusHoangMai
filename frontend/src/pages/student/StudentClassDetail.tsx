@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
-import { useParams, Link, useSearchParams } from 'react-router-dom';
+import { useParams, useNavigate, Link, useSearchParams } from 'react-router-dom';
 import api from '../../lib/api';
+import { smartBackClick } from '../../lib/smartBack';
 import { buildContentSections } from '../../lib/classContent';
 import VideoPlayer from '../../components/VideoPlayer';
 import Modal from '../../components/Modal';
@@ -34,6 +35,7 @@ function submittedFileUrls(hw: any): string[] {
 
 export default function StudentClassDetail() {
   const { id } = useParams();
+  const navigate = useNavigate();
   const [cls, setCls] = useState<any>(null);
   const [searchParams] = useSearchParams();
   type Tab = 'content' | 'todo' | 'assistants' | 'ranking';
@@ -598,7 +600,7 @@ export default function StudentClassDetail() {
     <div className="fade-in">
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, marginBottom: '1.5rem' }}>
-        <Link to="/student" style={{ color: '#888', textDecoration: 'none', marginTop: 4 }}>
+        <Link to="/student" onClick={smartBackClick(navigate)} title="Quay lại trang trước" style={{ color: '#888', textDecoration: 'none', marginTop: 4 }}>
           <ChevronLeft size={18} />
         </Link>
         <div>

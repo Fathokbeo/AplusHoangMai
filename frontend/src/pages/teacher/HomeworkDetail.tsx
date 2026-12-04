@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
-import { useParams, Link } from 'react-router-dom';
+import { useParams, useNavigate, Link } from 'react-router-dom';
 import api from '../../lib/api';
+import { smartBackClick } from '../../lib/smartBack';
 import Modal from '../../components/Modal';
 import GradingDetails from '../../components/GradingDetails';
 import StructuredAnswerReview from '../../components/StructuredAnswerReview';
@@ -23,6 +24,7 @@ function submissionFileUrls(s: any): string[] {
 
 export default function HomeworkDetail() {
   const { id } = useParams();
+  const navigate = useNavigate();
   const [hw, setHw] = useState<any>(null);
   const [gradeModal, setGradeModal] = useState(false);
   const [grading, setGrading] = useState<any>(null);
@@ -221,7 +223,7 @@ export default function HomeworkDetail() {
     <div className="fade-in">
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, marginBottom: '1.5rem' }}>
-        <Link to={`/teacher/classes/${hw.class_id}`} style={{ color: '#888', textDecoration: 'none', display: 'flex', alignItems: 'center', marginTop: 4 }}>
+        <Link to={`/teacher/classes/${hw.class_id}`} onClick={smartBackClick(navigate)} title="Quay lại trang trước" style={{ color: '#888', textDecoration: 'none', display: 'flex', alignItems: 'center', marginTop: 4 }}>
           <ChevronLeft size={18} />
         </Link>
         <div style={{ flex: 1 }}>

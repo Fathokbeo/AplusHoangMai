@@ -612,8 +612,9 @@ async function runScheduledGrading({ homeworkId = null, reason = '', realtime = 
     const usable = Math.max(...gradingModels().map((m) => aiKeys.keysFor(m, { rotate: false }).length), 1);
     const perKey = Math.max(1, Number(process.env.GRADING_PARALLEL_PER_KEY) || 2);
     const maxPar = fast
-      // ưu tiên: nhiều nhóm chạy cùng lúc (mặc định 6 — mỗi nhóm giữ ảnh bài làm trong RAM; 20 từng làm VPS hết RAM)
-      ? Math.max(1, Number(process.env.GRADING_FAST_MAX_PARALLEL) || 3)
+      // ưu tiên: nhiều nhóm chạy cùng lúc, chia đều qua các key (mặc định 8). Ảnh bài làm giải mã trong tiến trình
+      // con (gradingPages) nên mỗi nhóm chỉ giữ vài MB ảnh JPEG đã thu nhỏ trong RAM server.
+      ? Math.max(1, Number(process.env.GRADING_FAST_MAX_PARALLEL) || 8)
       : Math.max(1, Number(process.env.GRADING_MAX_PARALLEL) || 3);
     const slots = Math.max(1, Math.min(maxPar, usable * perKey));
     // Số bài mỗi lượt gọi:

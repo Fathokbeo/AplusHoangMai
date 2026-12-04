@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import api from '../../lib/api';
+import { canGoBackInApp } from '../../lib/smartBack';
 import { toast } from '../../components/Toast';
 import { ArrowLeft, School, BookOpen, ChevronRight, Trophy } from 'lucide-react';
 
@@ -31,7 +32,7 @@ export default function StudentCourseDetail() {
 
   return (
     <div className="fade-in">
-      <button className="btn btn-ghost btn-sm" onClick={() => navigate('/student')} style={{ marginBottom: '1rem', gap: 6 }}>
+      <button className="btn btn-ghost btn-sm" onClick={() => (canGoBackInApp() ? navigate(-1) : navigate('/student'))} style={{ marginBottom: '1rem', gap: 6 }}>
         <ArrowLeft size={15} /> Quay lại
       </button>
 
