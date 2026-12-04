@@ -121,6 +121,16 @@ function markLimited(key, model, retryDelaySec, message) {
 }
 
 // Key sai / bị thu hồi / project không bật API → tạm bỏ key 1 giờ, dùng key khác.
+// Số lượt gọi ĐANG CHẠY của từng cặp key × model. Mỗi cặp chỉ chạy tối đa GEMINI_INFLIGHT_PER_KEY_MODEL lượt
+// (mặc định 1) cùng lúc: nhóm chấm khác thấy cặp đó đang bận thì dùng key khác, hoặc model kế tiếp trên key rảnh,
+// thay vì dồn vào cùng 1 key rồi chạm giới hạn/phút và đứng chờ.
+const inflight = new Map();
+const inflightMax = () => Math.max(1, Number(process.env.GEMINI_INFLIGHT_PER_KEY_MODEL) || 1);
+const ifKey = (key, model) => `${model}|${key}`;
+function busy(key, model) { return (inflight.get(ifKey(key, model)) || 0) >= inflightMax(); }
+function acquire(key, model) { const k = ifKey(key, model); inflight.set(k, (inflight.get(k) || 0) + 1); }
+function release(key, model) { const k = ifKey(key, model); const n = (inflight.get(k) || 1) - 1; if (n > 0) inflight.set(k, n); else inflight.delete(k); }
+
 // Key còn dùng được cho model này ngay lúc này không (nhóm chấm khác có thể vừa đánh dấu hết lượt)
 function usableNow(key, model) {
   const now = Date.now();
@@ -193,4 +203,4 @@ function statusList(models) {
   });
 }
 
-module.exports = { allKeys, keysFor, usableNow, markLimited, markBad, markOk, batchKey, batchUsable, markBatchOff, nextAvailableAt, statusList, splitKeys, mask };
+module.exports = { allKeys, keysFor, usableNow, busy, acquire, release, markLimited, markBad, markOk, batchKey, batchUsable, markBatchOff, nextAvailableAt, statusList, splitKeys, mask };

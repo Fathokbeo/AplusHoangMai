@@ -562,6 +562,11 @@ async function gradeRecord(kind, submissionId, { force = false } = {}) {
 // grading) trước khi chấm nên không bao giờ bị 2 đợt chấm trùng.
 const runningRuns = new Set(); // 'all' | 'hw:<id>'
 const isRunning = (key) => runningRuns.has(key);
+// Đợt chấm chung (mọi bài tập) nhận tối đa GRADING_RUN_MAX bài (mặc định 60) rồi chạy tiếp đợt sau ngay khi xong:
+// đợt ngắn → bài mới nộp trong lúc đang chấm (vd bài nộp hộ) được xếp vào đợt kế tiếp sau vài phút, không phải chờ
+// một đợt khổng lồ (hàng trăm bài, cả tiếng) chạy xong.
+const runBatchMax = () => Math.max(10, Number(process.env.GRADING_RUN_MAX) || 60);
+
 async function runScheduledGrading({ homeworkId = null, reason = '', realtime = false } = {}) {
   const lockKey = homeworkId ? `hw:${homeworkId}` : 'all';
   if (runningRuns.has(lockKey)) return { skipped: true };
@@ -574,8 +579,8 @@ async function runScheduledGrading({ homeworkId = null, reason = '', realtime = 
   let claimed = [];
   try {
     // Bài giáo viên nộp hộ chấm TRƯỚC (giáo viên đang chờ), rồi tới bài nộp sớm hơn
-    const ids = db.prepare(`SELECT s.id FROM submissions s WHERE s.grading_status='scheduled'${homeworkId ? ' AND s.homework_id=?' : ''} ORDER BY (s.submitted_by IS NULL), s.submitted_at`)
-      .all(...(homeworkId ? [homeworkId] : [])).map((r) => r.id);
+    const ids = db.prepare(`SELECT s.id FROM submissions s WHERE s.grading_status='scheduled'${homeworkId ? ' AND s.homework_id=?' : ''} ORDER BY (s.submitted_by IS NULL), s.submitted_at${homeworkId ? '' : ' LIMIT ?'}`)
+      .all(...(homeworkId ? [homeworkId] : [runBatchMax()])).map((r) => r.id);
     const claim = db.prepare(`UPDATE ${K.table} SET grading_status='grading' WHERE id=? AND grading_status='scheduled'`);
     claimed = ids.filter((id) => {
       if (claim.run(id).changes !== 1) return false;
@@ -673,6 +678,13 @@ async function runScheduledGrading({ homeworkId = null, reason = '', realtime = 
   } finally {
     claimed.forEach((id) => active.delete(`hw:${id}`));
     runningRuns.delete(lockKey);
+    // Đợt chung đã chạy đủ giới hạn mà vẫn còn bài chờ → chạy đợt kế tiếp ngay (scheduleTick nhặt trong ≤30 giây)
+    // (chỉ khi đợt này chấm được bài — hết lượt mọi model thì chờ giờ hẹn của handleFail, không quay vòng)
+    if (!homeworkId && claimed.length >= runBatchMax() && graded > 0
+      && db.prepare("SELECT 1 FROM submissions WHERE grading_status='scheduled' LIMIT 1").get()) {
+      scheduledRetryAt = scheduledRetryAt ? Math.min(scheduledRetryAt, Date.now() + 5_000) : Date.now() + 5_000;
+      if (fast) scheduledRetryFast = true;
+    }
     if (fast) priorityActive = Math.max(0, priorityActive - 1);
   }
 }
@@ -731,7 +743,8 @@ async function scheduleTick() {
       }
     }
     // 2b) Khung thả phanh (đêm): còn bài chờ → chạy đợt chấm ngay, xong đợt này thì đợt sau nhặt tiếp bài mới
-    if (inOpenHours(now) && !isRunning('all') && now - openLaunchedAt > 60_000
+    //     Đợt trước hết lượt mọi model (đã hẹn giờ chạy lại) → chờ tới giờ hẹn, không chạy vòng vô ích mỗi phút
+    if (inOpenHours(now) && !isRunning('all') && now - openLaunchedAt > 60_000 && !(scheduledRetryAt > now)
       && db.prepare("SELECT 1 FROM submissions WHERE grading_status='scheduled' LIMIT 1").get()) {
       openLaunchedAt = now;
       launch({ reason: 'khung chấm liên tục ban đêm', realtime: true });

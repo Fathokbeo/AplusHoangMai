@@ -126,16 +126,21 @@ async function generateJson(models, parts, opts = {}) {
   let lastErr;
   const overloadRetries = opts.overloadRetries ?? 3;
   if (!keys.allKeys().length) throw new Error('Chưa có API key Gemini nào (thêm ở trang Admin → AI chấm bài, hoặc GEMINI_API_KEY)');
+  const busyUntil = Date.now() + 10 * 60_000; // chờ key rảnh tối đa 10 phút (không tính vào 3 vòng thử)
   for (let round = 0; round < 3; round++) {
+    let skippedBusy = false;
     for (const model of models) {
       let overloadTries = 0;
       let modelBroken = false;
       for (const key of keys.keysFor(model)) {
         if (!keys.usableNow(key, model)) continue; // nhóm chạy song song khác vừa báo key này hết lượt model này
+        if (keys.busy(key, model)) { skippedBusy = true; continue; } // đang có lượt khác chạy cặp này → key/model khác
         for (;;) {
           const t0 = Date.now();
           try {
-            const r = await generateOnce(model, parts, opts, key);
+            keys.acquire(key, model);
+            let r;
+            try { r = await generateOnce(model, parts, opts, key); } finally { keys.release(key, model); }
             keys.markOk(key);
             if (process.env.GRADING_DEBUG) console.log(`[gemini] ${model} [${keys.mask(key)}] OK ${Math.round((Date.now() - t0) / 1000)}s`, JSON.stringify(r.usage));
             return { ...r, key: keys.mask(key) };
@@ -167,6 +172,12 @@ async function generateJson(models, parts, opts = {}) {
         }
         if (modelBroken) break; // lỗi của model → bỏ qua các key còn lại, sang model khác
       }
+    }
+    // Mọi cặp còn lượt đều đang bận (nhóm khác đang chạy) → chờ chút rồi thử lại, không tính là 1 vòng thử
+    if (skippedBusy && Date.now() < busyUntil) {
+      await new Promise((res) => setTimeout(res, 3000));
+      round -= 1;
+      continue;
     }
     // Không còn cặp key × model nào dùng được: chỉ chờ nếu sắp có lại (≤ 90s), không thì báo hết lượt
     const wait = keys.nextAvailableAt(models) - Date.now();
