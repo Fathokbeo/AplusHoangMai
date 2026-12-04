@@ -27,7 +27,7 @@ function saveLimit(key, model, until, reason) {
     for (const m of Object.keys(all[id])) if (!(all[id][m].until > now)) delete all[id][m];
     if (!Object.keys(all[id]).length) delete all[id];
   }
-  (all[keyId(key)] = all[keyId(key)] || {})[model] = { until, reason };
+  (all[keyId(key)] = all[keyId(key)] || {})[model] = { until, reason, perDay: true };
   try { fs.mkdirSync(path.dirname(LIMITS_FILE), { recursive: true }); fs.writeFileSync(LIMITS_FILE, JSON.stringify(all)); } catch { /* không ghi được thì thôi */ }
 }
 
@@ -37,7 +37,9 @@ function state(key) {
   if (!keyState.has(key)) {
     const models = new Map();
     const saved = loadSaved()[keyId(key)] || {};
-    for (const [m, v] of Object.entries(saved)) if (v && v.until > Date.now()) models.set(m, v);
+    // Chỉ nạp mốc "hết lượt ngày" Google báo rõ (perDay). Mốc cũ đoán theo số lần bị từ chối bỏ qua (05/12/2026:
+    // đoán nhầm → khoá cả 4 model flash trên mọi key tới 15h dù chỉ chạm giới hạn/phút)
+    for (const [m, v] of Object.entries(saved)) if (v && v.perDay && v.until > Date.now()) models.set(m, v);
     keyState.set(key, { bad: null, models, calls: 0, lastOk: null, lastError: null, batchOffUntil: 0 });
   }
   return keyState.get(key);
@@ -100,7 +102,7 @@ function nextPacificMidnight() {
 
 // Ghi nhận lỗi giới hạn (429) của 1 cặp key × model. retryDelaySec: thời gian Google gợi ý (nếu có).
 function markLimited(key, model, retryDelaySec, message) {
-  const daily = /per day|PerDay|daily/i.test(String(message || ''));
+  const daily = /per ?day|PerDay|daily/i.test(String(message || ''));
   let until;
   if (retryDelaySec && retryDelaySec > 0) until = Date.now() + retryDelaySec * 1000 + 1000;
   else until = Date.now() + 65_000;
@@ -112,11 +114,14 @@ function markLimited(key, model, retryDelaySec, message) {
   const recent = (st0.hits.get(model) || []).filter((t) => Date.now() - t < 10 * 60_000);
   recent.push(Date.now());
   st0.hits.set(model, recent);
-  if (daily || recent.length >= 3) until = Math.max(until, nextPacificMidnight());
+  // Google ghi rõ hết lượt NGÀY (PerDay) → nghỉ tới lúc reset (lưu lại qua các lần khởi động lại).
+  // Không ghi rõ mà bị từ chối liên tục (≥3 lần / 10 phút) → nghỉ 15 phút rồi thử lại, KHÔNG coi là hết lượt ngày.
+  if (daily) until = Math.max(until, nextPacificMidnight());
+  else if (recent.length >= 3) until = Math.max(until, Date.now() + 15 * 60_000);
   const st = state(key);
-  const reason = until - Date.now() > 3600_000 ? 'hết lượt trong ngày' : 'chạm giới hạn/phút';
+  const reason = daily ? 'hết lượt trong ngày' : recent.length >= 3 ? 'bị từ chối liên tục — nghỉ 15 phút' : 'chạm giới hạn/phút';
   st.models.set(model, { until, reason });
-  if (until - Date.now() > 3600_000) saveLimit(key, model, until, reason);
+  if (daily) saveLimit(key, model, until, reason);
   st.lastError = { at: Date.now(), model, message: String(message || '').slice(0, 160) };
 }
 
