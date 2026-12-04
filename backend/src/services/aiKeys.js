@@ -75,13 +75,31 @@ function markLimited(key, model, retryDelaySec, message) {
   const daily = /per day|PerDay|daily/i.test(String(message || ''));
   let until;
   if (retryDelaySec && retryDelaySec > 0) until = Date.now() + retryDelaySec * 1000 + 1000;
-  else until = daily ? nextPacificMidnight() : Date.now() + 65_000;
+  else until = Date.now() + 65_000;
+  // Hết lượt NGÀY: Google vẫn hay kèm "thử lại sau ~30 giây" → trước đây key quay lại sau 30 giây, các nhóm chấm
+  // thử đi thử lại (mỗi lần gửi cả chục MB ảnh) mà không sang model khác. Hết lượt ngày → nghỉ tới lúc reset.
+  // Không ghi rõ "theo ngày" nhưng cùng key × model bị từ chối ≥3 lần trong 10 phút → coi như hết lượt ngày
+  const st0 = state(key);
+  st0.hits = st0.hits || new Map();
+  const recent = (st0.hits.get(model) || []).filter((t) => Date.now() - t < 10 * 60_000);
+  recent.push(Date.now());
+  st0.hits.set(model, recent);
+  if (daily || recent.length >= 3) until = Math.max(until, nextPacificMidnight());
   const st = state(key);
-  st.models.set(model, { until, reason: daily || (retryDelaySec || 0) > 3600 ? 'hết lượt trong ngày' : 'chạm giới hạn/phút' });
+  st.models.set(model, { until, reason: until - Date.now() > 3600_000 ? 'hết lượt trong ngày' : 'chạm giới hạn/phút' });
   st.lastError = { at: Date.now(), model, message: String(message || '').slice(0, 160) };
 }
 
 // Key sai / bị thu hồi / project không bật API → tạm bỏ key 1 giờ, dùng key khác.
+// Key còn dùng được cho model này ngay lúc này không (nhóm chấm khác có thể vừa đánh dấu hết lượt)
+function usableNow(key, model) {
+  const now = Date.now();
+  const st = state(key);
+  if (st.bad && st.bad.until > now) return false;
+  const m = st.models.get(model);
+  return !(m && m.until > now);
+}
+
 function markBad(key, message) {
   const st = state(key);
   st.bad = { until: Date.now() + 3600_000, reason: String(message || '').slice(0, 160) };
@@ -145,4 +163,4 @@ function statusList(models) {
   });
 }
 
-module.exports = { allKeys, keysFor, markLimited, markBad, markOk, batchKey, batchUsable, markBatchOff, nextAvailableAt, statusList, splitKeys, mask };
+module.exports = { allKeys, keysFor, usableNow, markLimited, markBad, markOk, batchKey, batchUsable, markBatchOff, nextAvailableAt, statusList, splitKeys, mask };

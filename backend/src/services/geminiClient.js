@@ -68,6 +68,10 @@ function apiError(model, status, body) {
   // giới hạn theo NGÀY (free tier 20 lượt/ngày/model) thì cả chục tiếng.
   const ri = ((body && body.error && body.error.details) || []).find((d) => d && /RetryInfo/.test(d['@type'] || ''));
   if (ri && ri.retryDelay) err.retryDelaySec = parseFloat(String(ri.retryDelay)) || null;
+  // Hết lượt NGÀY nằm ở QuotaFailure.violations[].quotaId ("...PerDay...") chứ không ở câu báo lỗi → ghi thêm vào
+  // message để aiKeys.markLimited cho key nghỉ tới lúc reset thay vì thử lại sau ~30 giây
+  const qf = ((body && body.error && body.error.details) || []).find((d) => d && /QuotaFailure/.test(d['@type'] || ''));
+  if (qf && JSON.stringify(qf.violations || []).match(/PerDay/i)) err.message += ' [PerDay]';
   return err;
 }
 
@@ -127,6 +131,7 @@ async function generateJson(models, parts, opts = {}) {
       let overloadTries = 0;
       let modelBroken = false;
       for (const key of keys.keysFor(model)) {
+        if (!keys.usableNow(key, model)) continue; // nhóm chạy song song khác vừa báo key này hết lượt model này
         for (;;) {
           const t0 = Date.now();
           try {
