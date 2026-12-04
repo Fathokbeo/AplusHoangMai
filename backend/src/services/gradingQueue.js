@@ -450,7 +450,11 @@ function handleFail(kind, K, sub, submissionId, err, { scheduled = false, fast =
     // Hẹn đúng lúc sớm nhất có key × model dùng lại được (tối thiểu 1 phút, tối đa 6 giờ), nhưng không quá
     // lúc hết thời gian chờ model chính xác (khi đó chấm bằng model dự phòng)
     let delay = Math.min(6 * 3600_000, Math.max(60_000, (err.retryAt || 0) - Date.now() || QUOTA_RETRY_MS));
-    delay = Math.max(60_000, Math.min(delay, deferredSince.get(dk) + preciseWaitMs(fast) - Date.now() + 5_000));
+    // Chưa hết thời gian chờ tầng mạnh → hẹn sớm hơn để lúc đó dùng tầng dự phòng. Đã quá (hoặc tầng mạnh hết lượt
+    // ngày → đã dùng dự phòng) thì KHÔNG rút ngắn: trước đây thành hẹn 1 phút → cả hàng chờ quay vòng mỗi phút tới 15h
+    const capAt = deferredSince.get(dk) + preciseWaitMs(fast);
+    if (capAt > Date.now() && !preciseExhausted()) delay = Math.min(delay, capAt - Date.now() + 5_000);
+    delay = Math.max(60_000, delay);
     if (scheduled) {
       scheduledRetryAt = scheduledRetryAt ? Math.min(scheduledRetryAt, Date.now() + delay) : Date.now() + delay;
       if (fast) scheduledRetryFast = true;
@@ -809,6 +813,11 @@ async function scheduleTick() {
     }
     // 4) Đợt trước gặp hết lượt / lỗi tạm thời → chạy lại khi đã tới giờ hẹn
     if (scheduledRetryAt && now >= scheduledRetryAt && !isRunning('all')) {
+      // Chưa có model nào dùng được (vd mọi key hết lượt ngày) → dời hẹn tới lúc có, không nhận bài rồi trả lại
+      if (!modelsAvailableSoon()) {
+        scheduledRetryAt = Math.max(now + 60_000, aiKeys.nextAvailableAt(gradingModels()));
+        return;
+      }
       const realtime = scheduledRetryFast;
       scheduledRetryAt = 0;
       scheduledRetryFast = false;
