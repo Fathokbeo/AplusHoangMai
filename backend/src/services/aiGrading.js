@@ -18,27 +18,30 @@ const DEFAULT_GRADING_MODELS = [
   'gemini-3.6-flash',
   'gemini-3.5-flash',
 ];
-const DEFAULT_FALLBACK_MODELS = [
-  'gemini-3-flash-preview', // đo thực tế: chấm rộng tay hơn giáo viên → chỉ để dự phòng
-];
+// Không còn tầng dự phòng: 05/12/2026 thầy yêu cầu KHÔNG chấm bằng gemini-3-flash-preview (chấm rộng tay hơn giáo
+// viên). Hết lượt cả tầng mạnh → bài chờ tới lúc Google reset quota (≈15h) chứ không hạ model.
+const DEFAULT_FALLBACK_MODELS = [];
+// Model cấm dùng để chấm, kể cả khi biến môi trường ghi vào. Bài đã chấm bằng model này được chấm lại (gradingQueue).
+const BANNED_MODELS = ['gemini-3-flash-preview'];
+const allowed = (m) => !BANNED_MODELS.includes(m);
 // Việc nhẹ (đọc bảng đáp án, tóm tắt chủ đề) → Lite trước để dành quota model mạnh cho chấm bài.
 const LITE_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest', 'gemini-2.5-flash-lite', ...DEFAULT_GRADING_MODELS];
 
 const envList = (name) => String(process.env[name] || '').split(',').map((s) => s.trim()).filter(Boolean);
 function strongModels() {
-  const env = envList('GEMINI_GRADING_MODELS');
+  const env = envList('GEMINI_GRADING_MODELS').filter(allowed);
   return env.length ? env : DEFAULT_GRADING_MODELS;
 }
 function fallbackModels() {
   const strong = strongModels();
   const env = envList('GEMINI_FALLBACK_MODELS');
-  return (env.length ? env : DEFAULT_FALLBACK_MODELS).filter((m) => !strong.includes(m));
+  return (env.length ? env : DEFAULT_FALLBACK_MODELS).filter((m) => allowed(m) && !strong.includes(m));
 }
 // Tầng hàng đợi được dùng ngay: toàn bộ tầng MẠNH (model chính xác nhất đứng đầu, hết lượt thì sang model mạnh
 // kế tiếp). Trước đây chỉ dùng 1 model chính → model đó có rất ít lượt miễn phí/ngày nên bài bị hoãn dồn hàng trăm.
 // Chỉ khi hết cả tầng mạnh mới hoãn bài rồi mới dùng tầng dự phòng. Ghi đè: GEMINI_PRECISE_MODELS.
 function preciseModels() {
-  const env = envList('GEMINI_PRECISE_MODELS');
+  const env = envList('GEMINI_PRECISE_MODELS').filter(allowed);
   return env.length ? env : strongModels();
 }
 // Toàn bộ thứ tự dùng khi chấm: tầng mạnh trước, tầng dự phòng sau
@@ -701,4 +704,4 @@ function normalizeExtractedKey(parsed, cfg) {
   return out;
 }
 
-module.exports = { gradeSubmission, gradeGroup, extractAnswerKey, generateFeedbackRubric, normalizeResult, gradingModels, strongModels, fallbackModels, preciseModels };
+module.exports = { gradeSubmission, gradeGroup, extractAnswerKey, generateFeedbackRubric, normalizeResult, gradingModels, strongModels, fallbackModels, preciseModels, BANNED_MODELS };

@@ -2,7 +2,7 @@
 // việc chấm AI chạy nền tuần tự, có thử lại khi lỗi và tự phục hồi sau khi server khởi động lại.
 const path = require('path');
 const { getDb } = require('../db/database');
-const { gradeSubmission, gradeGroup, extractAnswerKey, preciseModels, gradingModels } = require('./aiGrading');
+const { gradeSubmission, gradeGroup, extractAnswerKey, preciseModels, gradingModels, BANNED_MODELS } = require('./aiGrading');
 const { needsAiGrading, hasAnswerKey, parsePartsConfig, partEnabled, missingKeyIndices, applyExtractedKeys, PART_LABELS, parseHsaConfig, hasHsaAnswerKey } = require('./homeworkParts');
 const { settleBest } = require('./bestAttempt');
 const { removeGradedFiles } = require('./gradingPages');
@@ -602,9 +602,10 @@ async function runScheduledGrading({ homeworkId = null, reason = '', realtime = 
   try {
     const claimStmt = db.prepare(`UPDATE ${K.table} SET grading_status='grading' WHERE id=? AND grading_status='scheduled'`);
     const seen = new Set(); // bài đã nhận trong đợt này (bài chấm hỏng quay về 'scheduled' không bị nhận lại ngay)
-    // Nhận bài + phân tích + chia nhóm. Bài giáo viên nộp hộ chấm TRƯỚC (giáo viên đang chờ), rồi tới bài nộp sớm hơn
+    // Nhận bài + phân tích + chia nhóm. Bài CHƯA có điểm trước (bài đã có điểm đang chờ chấm lại — vd. từng chấm bằng
+    // model bị cấm — để cuối), trong đó bài giáo viên nộp hộ trước (giáo viên đang chờ), rồi tới bài nộp sớm hơn
     const takeChunks = async (first) => {
-      const ids = db.prepare(`SELECT s.id FROM submissions s WHERE s.grading_status='scheduled'${homeworkId ? ' AND s.homework_id=?' : ''} ORDER BY (s.submitted_by IS NULL), s.submitted_at${homeworkId ? '' : ' LIMIT ?'}`)
+      const ids = db.prepare(`SELECT s.id FROM submissions s WHERE s.grading_status='scheduled'${homeworkId ? ' AND s.homework_id=?' : ''} ORDER BY (s.graded_at IS NOT NULL), (s.submitted_by IS NULL), s.submitted_at${homeworkId ? '' : ' LIMIT ?'}`)
         .all(...(homeworkId ? [homeworkId] : [runBatchMax() + seen.size])).map((r) => r.id).filter((id) => !seen.has(id)).slice(0, homeworkId ? undefined : runBatchMax());
       const got = ids.filter((id) => {
         if (claimStmt.run(id).changes !== 1) return false;
@@ -870,6 +871,19 @@ function sweepPending() {
   }
 }
 
+// Bài AI đã chấm có dùng model bị cấm (gemini-3-flash-preview, chấm rộng tay) → đưa lại hàng chờ chấm gom để chấm lại
+// bằng tầng mạnh. Điểm cũ vẫn giữ tới khi chấm lại xong; xếp SAU các bài chưa có điểm (xem takeChunks). Bỏ qua bài
+// giáo viên đã sửa điểm (graded_by_ai=0). Chấm lại xong không còn tên model cấm → không bị đưa lại lần nữa.
+function requeueBannedModelGrades(db) {
+  if (!BANNED_MODELS.length) return 0;
+  const like = BANNED_MODELS.map(() => 'graded_pages LIKE ?').join(' OR ');
+  const n = db.prepare(`UPDATE submissions SET grading_status='scheduled', grading_attempts=0
+    WHERE grading_status='done' AND graded_by_ai=1 AND graded_pages LIKE '%"used_fallback":true%' AND (${like})`)
+    .run(...BANNED_MODELS.map((m) => `%"${m}"%`)).changes;
+  if (n) console.warn(`[grading-queue] ♻️ ${n} bài từng chấm bằng model bị cấm (${BANNED_MODELS.join(', ')}) → chấm lại sau các bài chưa có điểm`);
+  return n;
+}
+
 // Gọi khi server khởi động: phục hồi các bài còn dở + bật quét định kỳ
 function startGradingWorker() {
   try {
@@ -888,6 +902,7 @@ function startGradingWorker() {
     // chờ tới mốc chấm sau (tránh dồn hàng trăm bài qua các lần server khởi động lại)
     if (scheduleMode() === 'daily') {
       db.prepare("UPDATE submissions SET grading_status='scheduled' WHERE grading_status IN ('pending','grading')").run();
+      requeueBannedModelGrades(db);
       const waiting = db.prepare("SELECT COUNT(*) c FROM submissions WHERE grading_status='scheduled'").get().c;
       if (waiting) {
         scheduledRetryAt = Date.now() + 60_000;
