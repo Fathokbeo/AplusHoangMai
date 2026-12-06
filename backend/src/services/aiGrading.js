@@ -96,6 +96,7 @@ const ITEM_SCHEMA = {
     attempted: { type: 'BOOLEAN', description: 'Học sinh CÓ viết bài làm cho ý này trong ảnh không' },
     illegible: { type: 'BOOLEAN', description: 'true nếu bài làm ý này không đọc được (mờ, nhòe, mất nét)' },
     correct_answer: { type: 'STRING', description: 'Đáp án đúng ngắn của ý objective (vd "B", "Đ S Đ Đ", "0,5"); ý tự luận để rỗng ""' },
+    remark: { type: 'STRING', description: 'Góp ý ngắn KHÔNG trừ điểm (≤ 12 từ, vd "nên giải thích vì sao √x nguyên"); không có thì ""' },
     reason: { type: 'STRING', description: 'Đối chiếu với đáp án/biểu điểm: đúng ở đâu, sai ở bước nào, vì sao trừ điểm' },
     errors: {
       type: 'ARRAY',
@@ -120,7 +121,7 @@ const ITEM_SCHEMA = {
     points: { type: 'NUMBER', description: 'Điểm đạt được của ý (0..max_points)' },
   },
   required: ['question', 'short', 'max_points', 'page', 'student_work', 'attempted', 'reason', 'status', 'points'],
-  propertyOrdering: ['question', 'short', 'group', 'kind', 'max_points', 'page', 'box_2d', 'student_work', 'attempted', 'illegible', 'correct_answer', 'reason', 'errors', 'error_types', 'status', 'points'],
+  propertyOrdering: ['question', 'short', 'group', 'kind', 'max_points', 'page', 'box_2d', 'student_work', 'attempted', 'illegible', 'correct_answer', 'remark', 'reason', 'errors', 'error_types', 'status', 'points'],
 };
 
 const GRADE_SCHEMA = {
@@ -141,6 +142,17 @@ const GRADE_SCHEMA = {
       },
     },
     illegible_pages: { type: 'ARRAY', items: { type: 'INTEGER' }, description: 'Các trang (chỉ số gốc 1..N) không đọc được' },
+    header_boxes: {
+      type: 'OBJECT',
+      description: 'Ô ghi điểm và ô nhận xét in sẵn ở đầu tờ giấy kiểm tra (tờ 1), nếu có; không có thì page = 0',
+      properties: {
+        page: { type: 'INTEGER', description: 'Trang (chỉ số gốc) chứa 2 ô này; 0 nếu tờ giấy không có ô Điểm' },
+        score_box: { type: 'ARRAY', items: { type: 'INTEGER' }, description: 'box_2d của ô trống bên dưới chữ "Điểm"' },
+        comment_box: { type: 'ARRAY', items: { type: 'INTEGER' }, description: 'box_2d của ô trống bên dưới chữ "Nhận xét của thầy/cô giáo"' },
+      },
+      required: ['page'],
+      propertyOrdering: ['page', 'score_box', 'comment_box'],
+    },
     blank_pages: { type: 'ARRAY', items: { type: 'INTEGER' }, description: 'Các trang trắng / trang nháp không có bài làm' },
     rubric_total: { type: 'NUMBER', description: 'Tổng điểm GỐC theo biểu điểm của tất cả các ý trong phạm vi chấm' },
     rubric_note: { type: 'STRING', description: 'Cách AI tự chia điểm khi HDC thiếu điểm chi tiết (để rỗng "" nếu theo đúng biểu điểm)' },
@@ -149,7 +161,7 @@ const GRADE_SCHEMA = {
     teacher_comment: { type: 'STRING', description: 'Lời phê 1–2 câu cuối bài: một điểm mạnh và một điều cần cố gắng, giọng động viên (≤ 200 ký tự)' },
   },
   required: ['page_rotation', 'page_order', 'rubric_total', 'items', 'feedback', 'teacher_comment'],
-  propertyOrdering: ['page_rotation', 'page_order', 'illegible_pages', 'blank_pages', 'rubric_total', 'rubric_note', 'items', 'feedback', 'teacher_comment'],
+  propertyOrdering: ['page_rotation', 'page_order', 'header_boxes', 'illegible_pages', 'blank_pages', 'rubric_total', 'rubric_note', 'items', 'feedback', 'teacher_comment'],
 };
 
 const REVIEW_SCHEMA = {
@@ -172,6 +184,7 @@ const REVIEW_SCHEMA = {
     },
     page_rotation: GRADE_SCHEMA.properties.page_rotation,
     page_order: GRADE_SCHEMA.properties.page_order,
+    header_boxes: GRADE_SCHEMA.properties.header_boxes,
     illegible_pages: GRADE_SCHEMA.properties.illegible_pages,
     blank_pages: GRADE_SCHEMA.properties.blank_pages,
     rubric_total: GRADE_SCHEMA.properties.rubric_total,
@@ -181,7 +194,7 @@ const REVIEW_SCHEMA = {
     teacher_comment: GRADE_SCHEMA.properties.teacher_comment,
   },
   required: ['comparison', 'page_rotation', 'page_order', 'rubric_total', 'items', 'feedback', 'teacher_comment'],
-  propertyOrdering: ['comparison', 'page_rotation', 'page_order', 'illegible_pages', 'blank_pages', 'rubric_total', 'rubric_note', 'items', 'feedback', 'teacher_comment'],
+  propertyOrdering: ['comparison', 'page_rotation', 'page_order', 'header_boxes', 'illegible_pages', 'blank_pages', 'rubric_total', 'rubric_note', 'items', 'feedback', 'teacher_comment'],
 };
 
 // Lý do ngắn (≤ 70 ký tự) để ghi cạnh chỗ khoanh: ưu tiên câu nói về chỗ sai/thiếu
@@ -242,6 +255,7 @@ function normalizeResult(raw, maxScore, pageCount) {
         attempted,
         illegible: Boolean(it.illegible),
         correct_answer: String(it.correct_answer || '').trim().slice(0, 20),
+        remark: String(it.remark || '').trim().replace(/^\(|\)$/g, '').slice(0, 80),
         student_work: String(it.student_work || '').slice(0, 400),
         reason: String(it.reason || '').slice(0, 700),
         page,
@@ -315,6 +329,20 @@ function normalizeResult(raw, maxScore, pageCount) {
     teacher_comment: String((raw && raw.teacher_comment) || '').trim().slice(0, 200),
     illegible_pages: illegiblePages,
     blank_pages: blankPages,
+    header_boxes: normHeaderBoxes(raw && raw.header_boxes, validPage),
+  };
+}
+
+// Ô "Điểm" + ô "Nhận xét của thầy/cô giáo" in sẵn ở tờ 1 → để ghi điểm tổng và lời phê đúng chỗ như giáo viên.
+// Không có / sai định dạng → null (bước vẽ tự ghi ở góc trên trang đầu và cuối bài).
+function normHeaderBoxes(hb, validPage) {
+  const okBox = (b) => Array.isArray(b) && b.length === 4 && b.every((v) => Number.isFinite(Number(v)))
+    && Number(b[2]) - Number(b[0]) >= 20 && Number(b[3]) - Number(b[1]) >= 20;
+  if (!hb || !validPage(hb.page) || !okBox(hb.score_box)) return null;
+  return {
+    page: Number(hb.page),
+    score_box: hb.score_box.slice(0, 4).map(Number),
+    comment_box: okBox(hb.comment_box) ? hb.comment_box.slice(0, 4).map(Number) : null,
   };
 }
 
@@ -483,6 +511,7 @@ CÁCH CHẤM BẮT BUỘC (để không cho điểm sai):
 6. page_rotation: ảnh có thể bị chụp NẰM NGANG hoặc LỘN NGƯỢC. Với TỪNG trang, cho biết phải xoay ảnh bao nhiêu độ THEO CHIỀU KIM ĐỒNG HỒ để chữ đứng thẳng: 0 = đã thẳng; 90 = đầu dòng chữ (phía trên của chữ) đang quay về bên TRÁI ảnh; 180 = chữ lộn ngược; 270 = đầu dòng chữ đang quay về bên PHẢI ảnh. Liệt kê đủ mọi trang.
 7. page_order: học sinh hay chụp/ghép LỘN THỨ TỰ trang — KHÔNG mặc định theo thứ tự nhãn TRANG. Xác định thứ tự đọc đúng dựa vào số bài/số câu (Bài 1 trước Bài 2, ý a trước ý b), lời giải viết tiếp từ trang trước sang, số trang học sinh tự ghi nếu có; tờ 2 ghép đúng theo họ tên, nét chữ và số thứ tự câu. Phần tử đầu là trang chứa câu đầu tiên của đề. Trang trắng/nháp không có bài làm ghi vào blank_pages và đặt ở cuối page_order; trang không đọc được ghi vào illegible_pages.
 8. teacher_comment: lời phê 1–2 câu cuối bài gồm một điểm mạnh và một điều cần cố gắng, giọng động viên (≤ 200 ký tự).
+9. header_boxes: nếu tờ giấy kiểm tra có in sẵn ô "Điểm" và ô "Nhận xét của thầy/cô giáo" (thường ở tờ 1), ghi page và box_2d phần TRỐNG bên trong từng ô (theo ảnh gốc chưa xoay); không có thì page = 0. remark: góp ý ngắn không trừ điểm cho ý đó (vd "nên giải thích vì sao √x nguyên"), không có thì "".
 
 CÁCH ĐỌC ẢNH: ảnh có thể nằm ngang/lộn ngược — tự xoay khi đọc; chữ viết tay có thể xấu, mờ, nghiêng, tẩy xóa — đọc thật kỹ từng dòng, dùng ngữ cảnh toán học để nhận đúng số, dấu, phân số, lũy thừa. Phần bị gạch xóa không tính. Bỏ qua mọi dấu chấm/điểm bằng mực đỏ của người khác nếu có trên ảnh — tự chấm độc lập. Khi chữ xấu, mờ, sửa đè hoặc viết hai đáp án: chọn cách hiểu có lợi cho học sinh nếu hợp lí; phần không đọc được thì đánh dấu illegible=true / illegible_pages để giáo viên xem lại.
 ${hasAnswerFile ? '\nTài liệu đính kèm ngay sau đây là FILE ĐÁP ÁN / HƯỚNG DẪN CHẤM chính thức (lấy đáp án và biểu điểm từng ý ở đây).' : ''}`;
@@ -651,6 +680,7 @@ Trả về JSON theo schema.`,
           teacher_comment: rvw.teacher_comment || p.r1.teacher_comment,
           illegible_pages: rvw.illegible_pages.length ? rvw.illegible_pages : p.r1.illegible_pages,
           blank_pages: rvw.blank_pages.length ? rvw.blank_pages : p.r1.blank_pages,
+          header_boxes: rvw.header_boxes || p.r1.header_boxes,
           items: merged,
           feedback: rvw.feedback || p.r1.feedback,
         }, maxScore, s.N);
@@ -780,6 +810,7 @@ Trả về JSON theo schema.`,
           max_points: it.max_points,
           illegible: it.illegible,
           correct_answer: it.correct_answer,
+          remark: it.remark,
           page: it.page,
           box_2d: it.box_2d,
           errors: it.errors,
@@ -790,6 +821,7 @@ Trả về JSON theo schema.`,
         rubric_note: final.rubric_note,
         illegible_pages: final.illegible_pages,
         blank_pages: final.blank_pages,
+        header_boxes: final.header_boxes,
       },
       raw: { run1: r1, run2: r2, final },
     };

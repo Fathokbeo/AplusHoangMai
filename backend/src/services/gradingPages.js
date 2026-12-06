@@ -14,10 +14,11 @@ const MAX_EDGE = 2000;       // cạnh dài tối đa của 1 trang gửi AI (đ
 const PDF_RENDER_WIDTH = 1600;
 const GRADED_DIR = path.join(__dirname, '../../uploads/graded');
 
-// Font cho chữ vẽ lên ảnh: ưu tiên font viết tay có dấu tiếng Việt, không có thì dùng font hệ thống + italic.
-// Máy chủ không có font nào đủ dấu → tự bỏ dấu. Thêm font: đặt file .ttf vào thư mục trong biến GRADING_FONT_DIR.
+// Font cho chữ vẽ lên ảnh: ưu tiên font in nghiêng có chân (serif italic) có dấu tiếng Việt,
+// không có thì dùng font hệ thống + italic. Máy chủ không có font nào đủ dấu → tự bỏ dấu.
+// Thêm font: đặt file .ttf vào thư mục trong biến GRADING_FONT_DIR.
 const VI_FONTS = ['Arial', 'Segoe UI', 'DejaVu Sans', 'Noto Sans', 'Liberation Sans', 'Roboto', 'Open Sans', 'Ubuntu', 'Tahoma'];
-const HAND_FONTS = ['Patrick Hand', 'Pangolin', 'Itim', 'Segoe Print', 'Ink Free', 'Comic Sans MS'];
+const SERIF_FONTS = ['Cambria', 'Times New Roman', 'Liberation Serif', 'DejaVu Serif', 'Noto Serif', 'Tinos', 'Georgia'];
 function hasViGlyphs(family) {
   try {
     const c = createCanvas(36, 36);
@@ -39,9 +40,9 @@ try {
   if (process.env.GRADING_FONT_DIR) GlobalFonts.loadFontsFromDir(process.env.GRADING_FONT_DIR);
   const have = new Set(GlobalFonts.families.map((f) => f.family));
   FONT = VI_FONTS.find((f) => have.has(f) && hasViGlyphs(f)) || VI_FONTS.find((f) => have.has(f)) || null;
-  PEN_FONT = HAND_FONTS.find((f) => have.has(f) && hasViGlyphs(f)) || FONT;
+  PEN_FONT = SERIF_FONTS.find((f) => have.has(f) && hasViGlyphs(f)) || FONT;
 } catch { FONT = null; PEN_FONT = null; }
-const PEN_FONT_CSS = PEN_FONT ? `"${PEN_FONT}"` : 'sans-serif';
+const PEN_FONT_CSS = PEN_FONT ? `"${PEN_FONT}", serif` : 'serif';
 // Không có font tiếng Việt → bỏ dấu ("Điểm" → "Diem")
 const txt = (s) => (PEN_FONT ? String(s) : String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D'));
 
@@ -239,13 +240,12 @@ function boxToRect(box, W, H) {
 }
 
 const fmt = (n) => String(Math.round(Number(n) * 100) / 100).replace('.', ',');
-
-// Góc nghiêng nhẹ cố định theo vị trí (−3°…−1°), không dùng Math.random
-function tiltAngle(x, y, maxDeg = 3) {
-  const span = Math.max(0, (maxDeg - 1) * 10);
-  const h = span > 0 ? Math.abs(Math.round(x * 7 + y * 13)) % (Math.round(span) + 1) : 0;
-  return (-maxDeg + h * 0.1) * (Math.PI / 180);
-}
+const fmt1 = (n) => {
+  const v = Math.round(Number(n) * 100) / 100;
+  if (!Number.isFinite(v) || Math.abs(v) < 1e-9) return '0';
+  if (Number.isInteger(v)) return `${v},0`;
+  return String(v).replace('.', ',');
+};
 
 function penFont(size, bold = false) {
   return `italic ${bold ? 'bold ' : ''}${Math.round(size)}px ${PEN_FONT_CSS}`;
@@ -260,16 +260,13 @@ function measurePen(g, raw, size, bold = false) {
   return { text, w, h: Math.ceil(size * 1.25) };
 }
 
-function drawPenText(g, raw, x, y, size, bold = false, maxTiltDeg = 3) {
+function drawPenText(g, raw, x, y, size, bold = false) {
   const text = txt(raw);
-  const angle = tiltAngle(x, y, maxTiltDeg);
   g.save();
   g.font = penFont(size, bold);
   g.fillStyle = RED;
   g.textBaseline = 'top';
-  g.translate(x, y);
-  g.rotate(angle);
-  g.fillText(text, 0, 0);
+  g.fillText(text, x, y);
   g.restore();
 }
 
@@ -280,9 +277,7 @@ function drawCenteredPenText(g, raw, cx, cy, size, bold = false) {
   g.fillStyle = RED;
   g.textAlign = 'center';
   g.textBaseline = 'middle';
-  g.translate(cx, cy);
-  g.rotate(tiltAngle(cx, cy));
-  g.fillText(text, 0, 0);
+  g.fillText(text, cx, cy);
   g.restore();
 }
 
@@ -305,46 +300,72 @@ function drawStrike(g, r, lw) {
 }
 
 // Gạch chéo qua vùng bỏ trống (missing)
-function drawSlash(g, r, lw) {
+function drawSlash(g, r, lw, topLeftToBottomRight = false) {
   g.save();
   setPenStroke(g, lw);
   g.beginPath();
-  g.moveTo(r.x + r.w * 0.08, r.y + r.h * 0.92);
-  g.lineTo(r.x + r.w * 0.92, r.y + r.h * 0.08);
-  g.stroke();
-  g.restore();
-}
-
-// Gạch chân dưới chỗ sai (essay error)
-function drawUnderline(g, r, lw) {
-  g.save();
-  setPenStroke(g, lw);
-  const y = r.y + r.h + Math.max(2, lw * 0.55);
-  g.beginPath();
-  g.moveTo(r.x, y + 1);
-  g.quadraticCurveTo(r.x + r.w * 0.5, y - 1.5, r.x + r.w, y + 0.5);
-  g.stroke();
-  g.restore();
-}
-
-// Khoanh tròn / elip kiểu bút tay (điểm tổng & điểm từng bài)
-function drawCircle(g, cx, cy, rx, ry, lw) {
-  g.save();
-  setPenStroke(g, lw);
-  g.translate(cx, cy);
-  g.rotate(tiltAngle(cx, cy));
-  g.beginPath();
-  const steps = 40;
-  for (let i = 0; i <= steps; i++) {
-    const t = -0.3 + (i / steps) * Math.PI * 2.12;
-    const wobble = 1 + 0.025 * Math.sin(t * 2 + 0.7);
-    const px = Math.cos(t) * rx * wobble;
-    const py = Math.sin(t) * ry * wobble;
-    if (i === 0) g.moveTo(px, py);
-    else g.lineTo(px, py);
+  if (topLeftToBottomRight) {
+    g.moveTo(r.x + r.w * 0.04, r.y + r.h * 0.12);
+    g.lineTo(r.x + r.w * 0.96, r.y + r.h * 0.92);
+  } else {
+    g.moveTo(r.x + r.w * 0.08, r.y + r.h * 0.92);
+    g.lineTo(r.x + r.w * 0.92, r.y + r.h * 0.08);
   }
   g.stroke();
   g.restore();
+}
+
+// Gạch chân lượn sóng đỏ ngay dưới chỗ sai (essay error)
+function drawWavyUnderline(g, r, lw, s) {
+  g.save();
+  setPenStroke(g, Math.max(1.8, lw * 0.72));
+  const y = r.y + r.h + Math.max(2, lw * 0.5);
+  const amp = Math.max(2, s * 0.12);
+  const period = Math.max(10, s * 0.5);
+  const step = 2;
+  g.beginPath();
+  for (let x = r.x; x <= r.x + r.w; x += step) {
+    const py = y + Math.sin(((x - r.x) / period) * Math.PI * 2) * amp;
+    if (x === r.x) g.moveTo(x, py);
+    else g.lineTo(x, py);
+  }
+  g.stroke();
+  g.restore();
+}
+
+// Khoanh elip đỏ (điểm tổng & điểm từng bài)
+function drawEllipse(g, cx, cy, rx, ry, lw) {
+  g.save();
+  setPenStroke(g, lw);
+  g.beginPath();
+  g.ellipse(cx, cy, rx, ry, 0, 0, Math.PI * 2);
+  g.stroke();
+  g.restore();
+}
+
+function formatMissingGroup(groupName, list) {
+  if (!list || list.length === 0) return '';
+  if (list.length === 1) {
+    const sh = String(list[0].short || '').trim();
+    const same = !sh || sh.toUpperCase() === groupName.toUpperCase() || groupName.toUpperCase().endsWith(sh.toUpperCase());
+    const label = same ? groupName : `${groupName} (${sh})`;
+    return `${label} bỏ trống: 0`;
+  }
+  const shorts = list.map((it) => String(it.short || '').trim()).filter(Boolean);
+  const label = shorts.length ? `${groupName} (${shorts.join(', ')})` : groupName;
+  return `${label} bỏ trống: 0`;
+}
+
+function formatMissingSummary(missingItems) {
+  if (!missingItems || missingItems.length === 0) return '';
+  const groups = [];
+  for (const it of missingItems) {
+    const gName = inferGroup(it);
+    const prev = groups[groups.length - 1];
+    if (prev && prev.group === gName) prev.items.push(it);
+    else groups.push({ group: gName, items: [it] });
+  }
+  return groups.map((gr) => formatMissingGroup(gr.group, gr.items)).join('; ');
 }
 
 function wrapText(g, raw, size, maxW, bold = false) {
@@ -512,25 +533,22 @@ async function renderGradedPages(pages, final, opts = {}) {
   const autoParts = (header && Array.isArray(header.autoParts)) ? header.autoParts : [];
   const illegiblePages = new Set(Array.isArray(final.illegible_pages) ? final.illegible_pages : []);
 
-  // Gom nhóm theo bài (group) để tính điểm từng bài + dòng chi tiết trang 1
+  // Gom nhóm theo bài (group) để tính điểm từng bài + dòng chi tiết đầu bài
   const groupOrder = [];
   const groupMap = new Map();
   for (const it of items) {
     const gName = inferGroup(it);
     if (!groupMap.has(gName)) {
-      const entry = { name: gName, points: 0, max: 0, hasEssay: false, hasIllegible: false, firstEssayItem: null };
+      const entry = { name: gName, points: 0, max: 0, hasIllegible: false, lastItem: null };
       groupMap.set(gName, entry);
       groupOrder.push(entry);
     }
     const gr = groupMap.get(gName);
     gr.points += Number(it.points) || 0;
     gr.max += Number(it.max_points) || 0;
-    if (it.kind !== 'objective') {
-      gr.hasEssay = true;
-      if (it.illegible) gr.hasIllegible = true;
-      if (!gr.firstEssayItem && it.page && boxToRect(it.box_2d, 1000, 1000)) {
-        gr.firstEssayItem = it;
-      }
+    if (it.illegible) gr.hasIllegible = true;
+    if (it.page && boxToRect(it.box_2d, 1000, 1000)) {
+      gr.lastItem = it;
     }
   }
 
@@ -541,6 +559,27 @@ async function renderGradedPages(pages, final, opts = {}) {
   if (Math.abs(sumByGroups - sumByItems) > 0.001) {
     console.warn(`[grading-pages] lệch tổng: theo group=${sumByGroups}, theo từng ý=${sumByItems}`);
   }
+
+  // Dòng chi tiết (autoParts trước, rồi group) + dòng bỏ trống không có box + lời phê
+  const detailParts = [
+    ...autoParts.map((p) => ({ label: p.label, points: p.points })),
+    ...groupOrder.map((gr) => ({ label: gr.name, points: gr.points })),
+  ];
+  let detailStr = '';
+  if (detailParts.length > 0) {
+    detailStr = `${detailParts.map((p) => `${p.label}: ${fmt1(p.points)}`).join(' + ')} = ${fmt1(sumByGroups)}`;
+    if (total != null && Math.abs(sumByGroups - total) > 0.001) {
+      detailStr += totalMax != null ? ` → ${fmt1(total)}/${fmt(totalMax)}` : ` → ${fmt1(total)}`;
+    }
+  }
+  const missingNoBox = items.filter((it) => it.status === 'missing' && !(it.page && boxToRect(it.box_2d, 1000, 1000)));
+  const missNoBoxStr = formatMissingSummary(missingNoBox);
+  const rawComment = String(final.teacher_comment || '').trim() || String(final.feedback || '').trim().slice(0, 160);
+  const commentStr = rawComment ? (/^lời phê\s*:/i.test(rawComment) ? rawComment : `Lời phê: ${rawComment}`) : '';
+
+  const hb = final.header_boxes && typeof final.header_boxes === 'object' ? final.header_boxes : null;
+  const hasHeaderBoxes = !!(hb && hb.page && orderedPages.some((p) => p.index === hb.page) && boxToRect(hb.score_box, 1000, 1000));
+  let commentRendered = false;
 
   const out = [];
   let errNo = 0;
@@ -554,24 +593,88 @@ async function renderGradedPages(pages, final, opts = {}) {
     const rectOf = (box) => boxToRect(rotateBox(box, rot), W, H);
     const s = Math.max(26, Math.round(Math.min(W, H) * 0.035));
     const lw = Math.max(2, s * 0.09);
-    const fs1 = Math.max(18, Math.round(s * 0.62));
+    // Cỡ chữ ghi điểm ~ chiều cao 1 dòng kẻ (≈ 2,2–2,6% chiều cao trang)
+    const fsScore = Math.max(18, Math.round(H * 0.023));
 
     // Dựng bản đồ mực trước khi vẽ bút đỏ
     const inkMap = buildInkMap(g, W, H);
     const placed = [];
 
-    const placeText = (raw, size, preferX, preferY, bold = false, maxTiltDeg = 3) => {
+    const placeText = (raw, size, preferX, preferY, bold = false) => {
       const m = measurePen(g, raw, size, bold);
       const pos = findSpot(inkMap, W, H, m.w, m.h, preferX, preferY, placed);
       placed.push({ x: pos.x, y: pos.y, w: m.w, h: m.h });
-      drawPenText(g, raw, pos.x, pos.y, size, bold, maxTiltDeg);
+      drawPenText(g, raw, pos.x, pos.y, size, bold);
       return { ...pos, w: m.w, h: m.h };
     };
 
-    // ── Trang 1: điểm tổng khoanh tròn góc trên phải + dòng chi tiết + Không làm ──
-    if (k === 0 && total != null) {
+    // ── Điểm tổng + nhận xét trong ô in sẵn (header_boxes) ──
+    if (hasHeaderBoxes && page.index === hb.page && total != null) {
+      const sr = rectOf(hb.score_box);
+      if (sr) {
+        const scoreText = fmt1(total);
+        let scoreSize = Math.max(24, Math.round(sr.h * 0.60));
+        while (scoreSize > 20 && measurePen(g, scoreText, scoreSize, true).w > sr.w * 0.86) {
+          scoreSize -= 2;
+        }
+        const sm = measurePen(g, scoreText, scoreSize, true);
+        const cx = sr.x + sr.w / 2;
+        const cy = sr.y + sr.h * 0.52;
+        const rx = Math.max(sm.w * 0.62, sr.w * 0.48);
+        const ry = Math.max(sm.h * 0.62, sr.h * 0.52);
+        drawEllipse(g, cx, cy, rx, ry, Math.max(3.5, lw * 1.15));
+        drawCenteredPenText(g, scoreText, cx, cy, scoreSize, true);
+        placed.push({ x: cx - rx, y: cy - ry, w: rx * 2, h: ry * 2 });
+
+        const cr = hb.comment_box ? rectOf(hb.comment_box) : null;
+        if (cr) {
+          const padX = Math.max(10, Math.round(cr.w * 0.025));
+          const padY = Math.max(8, Math.round(cr.h * 0.05));
+          const availW = Math.max(40, cr.w - padX * 2);
+          const availH = Math.max(24, cr.h - padY * 2);
+          let boxFs = Math.max(14, Math.round(fsScore * 0.82));
+          let blocks = [];
+          while (boxFs >= 11) {
+            const lh = Math.ceil(boxFs * 1.32);
+            const b = [];
+            if (detailStr) b.push({ lines: wrapText(g, detailStr, boxFs, availW), gap: Math.round(boxFs * 0.35) });
+            if (missNoBoxStr) b.push({ lines: wrapText(g, missNoBoxStr, boxFs, availW), gap: Math.round(boxFs * 0.25) });
+            if (commentStr) b.push({ lines: wrapText(g, commentStr, boxFs, availW), gap: 0 });
+            const totalH = b.reduce((acc, blk, idx) => acc + blk.lines.length * lh + (idx < b.length - 1 ? blk.gap : 0), 0);
+            blocks = b;
+            if (totalH <= availH) break;
+            boxFs -= 1;
+          }
+          const lh = Math.ceil(boxFs * 1.32);
+          let curY = cr.y + padY;
+          for (let bi = 0; bi < blocks.length; bi++) {
+            for (const ln of blocks[bi].lines) {
+              if (curY + boxFs > cr.y + cr.h - 2) break;
+              drawPenText(g, ln, cr.x + padX, curY, boxFs, false);
+              curY += lh;
+            }
+            curY += blocks[bi].gap;
+          }
+          placed.push({ x: cr.x, y: cr.y, w: cr.w, h: cr.h });
+          if (commentStr) commentRendered = true;
+        } else {
+          // comment_box null → dòng chi tiết + lời phê ngay dưới score_box ở chỗ trống
+          const boxFs = Math.max(16, Math.round(fsScore * 0.8));
+          const maxW = Math.min(W - sr.x - 24, Math.max(360, W * 0.65));
+          let curY = Math.max(sr.y + sr.h, cy + ry) + 12;
+          for (const raw of [detailStr, missNoBoxStr, commentStr].filter(Boolean)) {
+            for (const ln of wrapText(g, raw, boxFs, maxW)) {
+              const pos = placeText(ln, boxFs, sr.x, curY, false);
+              curY = Math.max(curY + pos.h + 6, pos.y + pos.h + 6);
+            }
+          }
+          if (commentStr) commentRendered = true;
+        }
+      }
+    } else if (!hasHeaderBoxes && k === 0 && total != null) {
+      // ── Không có header_boxes: điểm tổng khoanh góc trên phải trang đầu + dòng chi tiết ──
       const scoreSize = Math.round(s * 1.9);
-      const scoreText = fmt(total);
+      const scoreText = fmt1(total);
       const sm = measurePen(g, scoreText, scoreSize, true);
       const rx = Math.max(sm.w * 0.68, scoreSize * 0.85);
       const ry = Math.max(sm.h * 0.68, scoreSize * 0.72);
@@ -581,39 +684,16 @@ async function renderGradedPages(pages, final, opts = {}) {
       placed.push({ x: circPos.x, y: circPos.y, w: circW, h: circH });
       const cx = circPos.x + circW / 2;
       const cy = circPos.y + circH / 2;
-      drawCircle(g, cx, cy, rx, ry, Math.max(3, lw * 1.15));
+      drawEllipse(g, cx, cy, rx, ry, Math.max(3, lw * 1.15));
       drawCenteredPenText(g, scoreText, cx, cy, scoreSize, true);
 
-      // Dòng chi tiết ngay dưới điểm tổng
-      const detailSize = Math.max(16, Math.round(fs1 * 0.88));
+      const detailSize = Math.max(16, Math.round(fsScore * 0.8));
       const detailMaxW = Math.min(W * 0.48, Math.max(360, W - 40));
       let curY = circPos.y + circH + 10;
-
-      const parts = [
-        ...groupOrder.map((gr) => ({ label: gr.name, points: gr.points })),
-        ...autoParts.map((p) => ({ label: p.label, points: p.points })),
-      ];
-      if (parts.length > 0) {
-        let detailStr = `${parts.map((p) => `${p.label}: ${fmt(p.points)}`).join(' + ')} = ${fmt(sumByGroups)}`;
-        if (Math.abs(sumByGroups - total) > 0.001) {
-          detailStr += totalMax != null ? ` → ${fmt(total)}/${fmt(totalMax)}` : ` → ${fmt(total)}`;
-        }
-        const dLines = wrapText(g, detailStr, detailSize, detailMaxW);
-        for (const ln of dLines) {
+      for (const raw of [detailStr, missNoBoxStr].filter(Boolean)) {
+        for (const ln of wrapText(g, raw, detailSize, detailMaxW)) {
           const lm = measurePen(g, ln, detailSize);
-          const pos = placeText(ln, detailSize, W - lm.w - 20, curY, false, 1.5);
-          curY = Math.max(curY + lm.h + 8, pos.y + pos.h + 8);
-        }
-      }
-
-      // Dòng thứ hai: ý missing không có box_2d
-      const missingNoBox = items.filter((it) => it.status === 'missing' && !(it.page && boxToRect(it.box_2d, 1000, 1000)));
-      if (missingNoBox.length > 0) {
-        const missStr = `Không làm: ${missingNoBox.map((it) => it.short || inferGroup(it)).join(', ')}`;
-        const mLines = wrapText(g, missStr, detailSize, detailMaxW);
-        for (const ln of mLines) {
-          const lm = measurePen(g, ln, detailSize);
-          const pos = placeText(ln, detailSize, W - lm.w - 20, curY, false, 1.5);
+          const pos = placeText(ln, detailSize, W - lm.w - 20, curY, false);
           curY = Math.max(curY + lm.h + 8, pos.y + pos.h + 8);
         }
       }
@@ -627,10 +707,41 @@ async function renderGradedPages(pages, final, opts = {}) {
     }
 
     // ── Vẽ từng lỗi và từng ý trên trang ──
-    for (const it of items) {
+    // Gộp các ý tự luận missing liền nhau cùng group trên cùng trang có box_2d
+    const missingRuns = new Map();
+    const skippedMissing = new Set();
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i];
+      if (it.kind === 'objective' || it.status !== 'missing' || it.page !== page.index) continue;
+      const r0 = rectOf(it.box_2d);
+      if (!r0) continue;
+      if (skippedMissing.has(i)) continue;
+      const gName = inferGroup(it);
+      const run = [it];
+      let x0 = r0.x, y0 = r0.y, x1 = r0.x + r0.w, y1 = r0.y + r0.h;
+      let j = i + 1;
+      while (j < items.length) {
+        const nxt = items[j];
+        if (nxt.kind === 'objective' || nxt.status !== 'missing' || nxt.page !== page.index) break;
+        if (inferGroup(nxt) !== gName) break;
+        const rn = rectOf(nxt.box_2d);
+        if (!rn) break;
+        run.push(nxt);
+        skippedMissing.add(j);
+        x0 = Math.min(x0, rn.x);
+        y0 = Math.min(y0, rn.y);
+        x1 = Math.max(x1, rn.x + rn.w);
+        y1 = Math.max(y1, rn.y + rn.h);
+        j += 1;
+      }
+      missingRuns.set(i, { group: gName, list: run, rect: { x: x0, y: y0, w: x1 - x0, h: y1 - y0 } });
+    }
+
+    for (let idx = 0; idx < items.length; idx++) {
+      const it = items[idx];
       const isObj = it.kind === 'objective';
 
-      // Lỗi chi tiết của ý tự luận: gạch chân chỗ sai + ghi "→ {fix}" vào chỗ trống gần đó
+      // Lỗi chi tiết của ý tự luận: gạch chân lượn sóng đỏ + ghi "→ {fix}" bên phải cùng dòng hoặc dòng trống ngay dưới
       if (!isObj) {
         for (const er of it.errors || []) {
           if (er.page !== page.index) continue;
@@ -638,12 +749,26 @@ async function renderGradedPages(pages, final, opts = {}) {
           if (!r) continue;
           errNo += 1;
           er.mark_no = errNo;
-          drawUnderline(g, r, lw);
+          drawWavyUnderline(g, r, lw, s);
           const fixRaw = String(er.fix || '').trim() || String(er.note || '').trim().slice(0, 30);
           if (fixRaw) {
-            const fixSize = Math.max(16, Math.round(fs1 * 0.88));
-            const fm = measurePen(g, `→ ${fixRaw}`, fixSize);
-            placeText(`→ ${fixRaw}`, fixSize, r.x + r.w + 8, r.y + (r.h - fm.h) / 2, false, 2);
+            const fixText = `→ ${fixRaw}`;
+            const fixSize = Math.max(16, Math.round(fsScore * 0.85));
+            const fm = measurePen(g, fixText, fixSize);
+            const sameLineY = Math.max(4, Math.min(H - fm.h - 4, r.y + (r.h - fm.h) / 2));
+            let foundRight = null;
+            for (let x = r.x + r.w + 10; x + fm.w <= W - 12; x += INK_CELL) {
+              if (inkMap.isInkFree(x, sameLineY, fm.w, fm.h) && !overlapsPlaced(x, sameLineY, fm.w, fm.h, placed)) {
+                foundRight = { x, y: sameLineY };
+                break;
+              }
+            }
+            if (foundRight) {
+              placed.push({ x: foundRight.x, y: foundRight.y, w: fm.w, h: fm.h });
+              drawPenText(g, fixText, foundRight.x, foundRight.y, fixSize, false);
+            } else {
+              placeText(fixText, fixSize, r.x, r.y + r.h + Math.max(8, s * 0.28), false);
+            }
           }
         }
       }
@@ -664,89 +789,104 @@ async function renderGradedPages(pages, final, opts = {}) {
           else drawStrike(g, r, lw);
           const ans = String(it.correct_answer || '').trim();
           if (ans) {
-            const ansSize = Math.max(16, Math.min(fs1, Math.round(r.h * 0.85)));
+            const ansSize = Math.max(16, Math.min(fsScore, Math.round(r.h * 0.85)));
             const am = measurePen(g, ans, ansSize, true);
             placeText(ans, ansSize, r.x + r.w + 6, r.y + (r.h - am.h) / 2, true);
           }
         }
       } else {
         // Ý tự luận (essay)
-        const si = Math.round(Math.min(s, Math.max(18, r.h * 0.9)));
-        const anchorY = r.h <= si * 2.2 ? r.y + (r.h - si) / 2 : r.y;
-        if (it.illegible) {
-          const qSize = Math.round(s * 1.2);
-          placeText('?', qSize, r.x + r.w + 8, anchorY, true);
-        } else if (it.status === 'correct') {
-          const dSize = Math.max(20, Math.round(s * 0.95));
-          placeText('đ', dSize, r.x + r.w + 8, anchorY, false);
-        } else if (it.status === 'missing') {
-          drawSlash(g, r, lw);
-          const zSize = Math.max(18, Math.round(fs1 * 0.95));
-          placeText('0', zSize, r.x + r.w + 8, anchorY, false);
+        if (it.status === 'missing') {
+          if (skippedMissing.has(idx)) continue;
+          const run = missingRuns.get(idx);
+          const mr = run ? run.rect : r;
+          const label = run ? formatMissingGroup(run.group, run.list) : formatMissingGroup(inferGroup(it), [it]);
+          drawSlash(g, mr, Math.max(1.2, s * 0.04), true);
+          const mSize = Math.max(16, Math.round(fsScore * 0.85));
+          placeText(label, mSize, mr.x + 8, Math.max(4, mr.y - Math.round(mSize * 0.2)), false);
         } else {
-          // partial / wrong: ghi điểm ý nhỏ cạnh ý (vd "0,5")
-          const ptSize = Math.max(16, Math.round(fs1 * 0.88));
-          placeText(fmt(it.points), ptSize, r.x + r.w + 8, anchorY, false);
+          let scoreLabel = '';
+          let isBold = false;
+          if (it.illegible) {
+            scoreLabel = '?';
+            isBold = true;
+          } else if (it.status === 'correct') {
+            scoreLabel = `đ ${fmt1(it.points)}`;
+          } else if (it.status === 'partial') {
+            scoreLabel = fmt1(it.points);
+          } else {
+            scoreLabel = '0';
+          }
+          const sm = measurePen(g, scoreLabel, fsScore, isBold);
+          const preferX = Math.min(W - sm.w - 24, Math.max(r.x + r.w + 14, Math.round(W * 0.74)));
+          const preferY = Math.max(r.y, r.y + r.h - sm.h);
+          placeText(scoreLabel, fsScore, preferX, preferY, isBold);
+
+          // remark: góp ý ngắn không trừ điểm, chữ nhỏ ~80% ở chỗ trống ngay dưới/bên phải dòng cuối của ý
+          const rem = String(it.remark || '').trim();
+          if (rem) {
+            const remText = `(${rem})`;
+            const remSize = Math.max(15, Math.round(fsScore * 0.8));
+            const rm = measurePen(g, remText, remSize);
+            const remPreferX = Math.max(20, Math.min(W - rm.w - 24, Math.round(r.x + r.w - rm.w * 0.65)));
+            const remPreferY = r.y + r.h + 6;
+            placeText(remText, remSize, remPreferX, remPreferY, false);
+          }
         }
       }
     }
 
-    // ── Điểm từng BÀI (essay group): khoanh tròn ở lề trái ngang ý đầu tiên của group ──
+    // ── Điểm từng BÀI: "B1: 2,0" trong ELIP đỏ ở BÊN PHẢI trang, ngay dưới dòng cuối của ý cuối cùng ──
     for (const gr of groupOrder) {
-      if (!gr.hasEssay || !gr.firstEssayItem) continue;
-      if (gr.firstEssayItem.page !== page.index) continue;
-      const r = rectOf(gr.firstEssayItem.box_2d);
+      if (!gr.lastItem || gr.lastItem.page !== page.index) continue;
+      const r = rectOf(gr.lastItem.box_2d);
       if (!r) continue;
-      const gText = gr.hasIllegible ? '?' : fmt(gr.points);
-      const gSize = Math.max(20, Math.round(s * 0.88));
-      const gm = measurePen(g, gText, gSize, true);
-      const rx = Math.max(gm.w * 0.7, gSize * 0.72);
-      const ry = Math.max(gm.h * 0.68, gSize * 0.68);
+      const gText = `${gr.name}: ${gr.hasIllegible ? '?' : fmt1(gr.points)}`;
+      const gSize = fsScore;
+      const gm = measurePen(g, gText, gSize, false);
+      const rx = Math.max(gm.w * 0.62, gSize * 0.95);
+      const ry = Math.max(gm.h * 0.64, gSize * 0.66);
       const cw = Math.ceil(rx * 2 + lw * 3);
       const ch = Math.ceil(ry * 2 + lw * 3);
-      // Lề trái ngang ý đầu tiên; lề trái quá hẹp → đặt lề phải
-      const preferX = r.x >= cw + 14 ? Math.max(8, r.x - cw - 12) : Math.min(W - cw - 8, r.x + r.w + 14);
-      const preferY = Math.max(8, r.y + (Math.min(r.h, ch) - ch) / 2);
+      const preferX = Math.max(8, W - cw - Math.round(W * 0.06));
+      const preferY = r.y + r.h + 8;
       const pos = findSpot(inkMap, W, H, cw, ch, preferX, preferY, placed);
       placed.push({ x: pos.x, y: pos.y, w: cw, h: ch });
       const cx = pos.x + cw / 2;
       const cy = pos.y + ch / 2;
-      drawCircle(g, cx, cy, rx, ry, lw);
-      drawCenteredPenText(g, gText, cx, cy, gSize, true);
+      drawEllipse(g, cx, cy, rx, ry, Math.max(2.2, lw * 0.85));
+      drawCenteredPenText(g, gText, cx, cy, gSize, false);
     }
 
-    // ── Cuối bài (trang cuối theo order): lời phê giáo viên viết tay đỏ ──
-    if (k === orderedPages.length - 1) {
-      const comment = String(final.teacher_comment || '').trim() || String(final.feedback || '').trim().slice(0, 160);
-      if (comment) {
-        const cSize = Math.max(20, Math.round(fs1 * 1.05));
-        const marginX = Math.round(W * 0.08);
-        const maxW = W - marginX * 2;
-        const lines = wrapText(g, comment, cSize, maxW);
-        const lineH = Math.ceil(cSize * 1.45);
-        const padY = Math.round(cSize * 0.8);
-        const needH = lines.length * lineH + padY * 2;
-        const band = findBottomFreeBand(inkMap, placed, W, H, marginX);
+    // ── Cuối bài (trang cuối theo order): lời phê giáo viên (chỉ khi chưa ghi trong ô nhận xét) ──
+    if (!commentRendered && k === orderedPages.length - 1 && commentStr) {
+      const cSize = Math.max(18, Math.round(fsScore * 0.9));
+      const marginX = Math.round(W * 0.08);
+      const maxW = W - marginX * 2;
+      const lines = wrapText(g, commentStr, cSize, maxW);
+      const lineH = Math.ceil(cSize * 1.4);
+      const padY = Math.round(cSize * 0.75);
+      const needH = lines.length * lineH + padY * 2;
+      const band = findBottomFreeBand(inkMap, placed, W, H, marginX);
 
-        let targetG = g;
-        let startY;
-        if (band.h >= needH) {
-          startY = band.y + Math.min(48, Math.floor((band.h - needH) / 2)) + padY;
-        } else {
-          const extraH = needH + 24;
-          const c2 = createCanvas(W, H + extraH);
-          const g2 = c2.getContext('2d');
-          g2.fillStyle = '#fff';
-          g2.fillRect(0, 0, W, H + extraH);
-          g2.drawImage(c, 0, 0);
-          c = c2;
-          targetG = g2;
-          startY = H + 12 + padY;
-        }
-        lines.forEach((ln, idx) => {
-          drawPenText(targetG, ln, marginX, startY + idx * lineH, cSize, false, 1.4);
-        });
+      let targetG = g;
+      let startY;
+      if (band.h >= needH) {
+        startY = band.y + Math.min(48, Math.floor((band.h - needH) / 2)) + padY;
+      } else {
+        const extraH = needH + 24;
+        const c2 = createCanvas(W, H + extraH);
+        const g2 = c2.getContext('2d');
+        g2.fillStyle = '#fff';
+        g2.fillRect(0, 0, W, H + extraH);
+        g2.drawImage(c, 0, 0);
+        c = c2;
+        targetG = g2;
+        startY = H + 12 + padY;
       }
+      lines.forEach((ln, idx) => {
+        drawPenText(targetG, ln, marginX, startY + idx * lineH, cSize, false);
+      });
     }
 
     const name = `${opts.prefix || 'graded'}_${k + 1}.jpg`;
