@@ -3,6 +3,7 @@ import api from '../../lib/api';
 import { toast } from '../../components/Toast';
 import { KeyRound, Plus, Trash2, Eye, EyeOff, ShieldCheck, RefreshCw, Bot } from 'lucide-react';
 import ClaudeCredit from './ClaudeCredit';
+import ClaudeModels from './ClaudeModels';
 
 // Trang "AI chấm bài": kho API key Gemini + Claude (key "sk-ant-..." tự nhận là Claude — ưu tiên cuối). Thêm nhiều
 // key cùng lúc; hệ thống tự đổi key / đổi model khi một key chạm giới hạn. Key luôn hiển thị dạng che.
@@ -151,6 +152,7 @@ export default function AiKeys() {
 
       {/* Luôn hiện: cài trần chi tiêu trước khi thêm key Claude cũng được */}
       <ClaudeCredit hasKey={keys.some((k) => k.provider === 'claude' && k.active)} />
+      <ClaudeModels />
 
       <div className="card" style={{ padding: '1rem', marginBottom: 16 }}>
         <div style={{ fontWeight: 700, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><KeyRound size={16} /> Thêm key</div>

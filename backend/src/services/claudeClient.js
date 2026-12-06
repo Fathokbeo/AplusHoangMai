@@ -143,14 +143,15 @@ function priceFor(model) {
   return DEFAULT_PRICE;
 }
 
-function buildUsage(model, u = {}) {
+function buildUsage(model, u = {}, { batch = false } = {}) {
   const input = Number(u.input_tokens) || 0;
   const output = Number(u.output_tokens) || 0;
   const cacheWrite = Number(u.cache_creation_input_tokens) || 0;
   const cacheRead = Number(u.cache_read_input_tokens) || 0;
   const p = priceFor(model);
-  const costUsd = (input * p.input + cacheWrite * p.input * 1.25 + cacheRead * p.input * 0.1 + output * p.output) / 1e6;
-  return {
+  const factor = batch ? 0.5 : 1;
+  const costUsd = ((input * p.input + cacheWrite * p.input * 1.25 + cacheRead * p.input * 0.1 + output * p.output) / 1e6) * factor;
+  const out = {
     promptTokenCount: input + cacheWrite + cacheRead,
     candidatesTokenCount: output,
     cachedContentTokenCount: cacheRead,
@@ -158,6 +159,8 @@ function buildUsage(model, u = {}) {
     costUsd,
     provider: 'claude',
   };
+  if (batch) out.batch = true;
+  return out;
 }
 
 function rawErrorMessage(e) {
@@ -198,7 +201,7 @@ function mapError(model, e) {
   return err;
 }
 
-function parseClaudeResponse(model, msg) {
+function parseMessage(model, msg, opts = {}, { batch = false } = {}) {
   const stopReason = msg && msg.stop_reason;
   if (stopReason === 'refusal') {
     const err = new Error(`${model}: AI từ chối trả lời (stop_reason=refusal)`);
@@ -231,18 +234,18 @@ function parseClaudeResponse(model, msg) {
       throw err;
     }
   }
-  return { json, model, usage: buildUsage(model, msg && msg.usage), stopReason };
+  return { json, model, usage: buildUsage(model, msg && msg.usage, { batch }), stopReason };
 }
 
-function resolveEffort(opts) {
+function resolveEffort(opts = {}) {
   if (process.env.CLAUDE_EFFORT) return process.env.CLAUDE_EFFORT;
-  if (opts.thinkingLevel === 'low') return 'low';
-  if (opts.thinkingLevel === 'high') return 'high';
+  if (opts && opts.claudeEffort) return opts.claudeEffort;
+  if (opts && opts.thinkingLevel === 'low') return 'low';
+  if (opts && opts.thinkingLevel === 'high') return 'high';
   return 'medium';
 }
 
-async function generateClaude(model, parts, opts = {}, key) {
-  if (!key) throw new Error('Chưa có API key Claude');
+function buildParams(model, parts, opts = {}) {
   const baseContent = toClaudeContent(parts);
   // max_tokens tính CẢ phần suy nghĩ (effort cao nghĩ nhiều) → cho dư gấp đôi để JSON không bị cắt cụt (cắt cụt = gọi lại,
   // tốn tiền gấp đôi). Chỉ tính tiền token thật sự sinh ra nên trần cao không tốn thêm. Model 5.5 cho tối đa 128K.
@@ -250,19 +253,24 @@ async function generateClaude(model, parts, opts = {}, key) {
   const effort = resolveEffort(opts);
   const jsonSchema = opts.schema ? toJsonSchema(opts.schema) : null;
   const schemaHash = jsonSchema ? sha256(JSON.stringify(jsonSchema)) : null;
+  const useFormat = Boolean(jsonSchema && !opts._noFormat && !unsupportedSchemas.has(schemaHash));
+  const content = jsonSchema && !useFormat ? appendSchemaInstruction(baseContent, jsonSchema) : baseContent;
+  const outputConfig = { effort };
+  if (useFormat && jsonSchema) outputConfig.format = { type: 'json_schema', schema: jsonSchema };
+  return {
+    model,
+    max_tokens: maxTokens,
+    messages: [{ role: 'user', content }],
+    output_config: outputConfig,
+  };
+}
 
+async function generateClaude(model, parts, opts = {}, key) {
+  if (!key) throw new Error('Chưa có API key Claude');
   const client = clientFactory(key, opts);
 
-  const runStream = async (content, useFormat) => {
-    const outputConfig = { effort };
-    if (useFormat && jsonSchema) outputConfig.format = { type: 'json_schema', schema: jsonSchema };
-    const params = {
-      model,
-      max_tokens: maxTokens,
-      messages: [{ role: 'user', content }],
-      output_config: outputConfig,
-    };
-
+  const runStream = async (params) => {
+    const content = params.messages[0].content;
     const prefixKey = computePrefixKey(key, model, content);
     let ownedEntry = null;
     if (prefixKey) {
@@ -312,17 +320,18 @@ async function generateClaude(model, parts, opts = {}, key) {
     }
   };
 
-  let useFormat = Boolean(jsonSchema && !unsupportedSchemas.has(schemaHash));
-  let content = jsonSchema && !useFormat ? appendSchemaInstruction(baseContent, jsonSchema) : baseContent;
+  const params = buildParams(model, parts, opts);
+  const useFormat = Boolean(params.output_config && params.output_config.format);
 
   let msg;
   try {
-    msg = await runStream(content, useFormat);
+    msg = await runStream(params);
   } catch (e) {
     if (useFormat && e && e.status === 400 && /schema|output_config|format|json_schema/i.test(rawErrorMessage(e))) {
-      unsupportedSchemas.add(schemaHash);
+      const jsonSchema = opts.schema ? toJsonSchema(opts.schema) : null;
+      if (jsonSchema) unsupportedSchemas.add(sha256(JSON.stringify(jsonSchema)));
       try {
-        msg = await runStream(appendSchemaInstruction(baseContent, jsonSchema), false);
+        msg = await runStream(buildParams(model, parts, { ...opts, _noFormat: true }));
       } catch (e2) {
         throw mapError(model, e2);
       }
@@ -332,7 +341,294 @@ async function generateClaude(model, parts, opts = {}, key) {
   }
 
   // Log token + tiền mỗi lượt do vòng xoay key (geminiClient.generateClaude) ghi
-  return parseClaudeResponse(model, msg);
+  return parseMessage(model, msg, opts, { batch: false });
+}
+
+// ── MESSAGE BATCHES API (−50% giá mọi token, lưu DB để restart không trả tiền lần 2) ────────────────
+const MAX_BATCH_REQS = 100;
+const MAX_BATCH_BYTES = 100 * 1024 * 1024;
+const BATCH_RETENTION_MS = 3 * 86_400_000;
+
+const batchGatherMs = () => (Number(process.env.CLAUDE_BATCH_GATHER_MS) > 0 ? Number(process.env.CLAUDE_BATCH_GATHER_MS) : 20_000);
+const batchPollMs = () => (Number(process.env.CLAUDE_BATCH_POLL_MS) > 0 ? Number(process.env.CLAUDE_BATCH_POLL_MS) : 30_000);
+const batchMaxWaitMs = () => (Number(process.env.CLAUDE_BATCH_MAX_WAIT_MIN) > 0 ? Number(process.env.CLAUDE_BATCH_MAX_WAIT_MIN) : 180) * 60_000;
+
+let batchTableReady = false;
+const memBatchRows = new Map(); // fallback khi không có DB (test)
+
+function batchDb() {
+  try {
+    const db = require('../db/database').getDb();
+    if (!batchTableReady) {
+      db.exec(`CREATE TABLE IF NOT EXISTS claude_batch_requests (
+        custom_id TEXT PRIMARY KEY,
+        key_hash TEXT,
+        batch_id TEXT,
+        status TEXT,
+        result TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+      )`);
+      batchTableReady = true;
+    }
+    return db;
+  } catch {
+    return null;
+  }
+}
+
+function batchStoreGet(customId) {
+  const db = batchDb();
+  if (db) {
+    return db.prepare('SELECT custom_id, key_hash, batch_id, status, result, created_at FROM claude_batch_requests WHERE custom_id=?').get(customId) || null;
+  }
+  return memBatchRows.get(customId) || null;
+}
+
+function batchStoreUpsertQueued(customId, keyHash) {
+  const db = batchDb();
+  if (db) {
+    db.prepare(`INSERT INTO claude_batch_requests (custom_id, key_hash, batch_id, status, result, created_at)
+      VALUES (?, ?, NULL, 'queued', NULL, CURRENT_TIMESTAMP)
+      ON CONFLICT(custom_id) DO UPDATE SET key_hash=excluded.key_hash, batch_id=NULL, status='queued', result=NULL, created_at=CURRENT_TIMESTAMP`)
+      .run(customId, keyHash);
+    return;
+  }
+  memBatchRows.set(customId, { custom_id: customId, key_hash: keyHash, batch_id: null, status: 'queued', result: null, created_at: Date.now() });
+}
+
+function batchStoreMarkPending(customIds, batchId) {
+  const db = batchDb();
+  if (db) {
+    const upd = db.prepare("UPDATE claude_batch_requests SET status='pending', batch_id=? WHERE custom_id=?");
+    db.transaction(() => customIds.forEach((id) => upd.run(batchId, id)))();
+    return;
+  }
+  customIds.forEach((id) => {
+    const row = memBatchRows.get(id);
+    if (row) { row.status = 'pending'; row.batch_id = batchId; }
+  });
+}
+
+function batchStoreMarkSucceeded(customId, resultStr) {
+  const db = batchDb();
+  if (db) {
+    db.prepare("UPDATE claude_batch_requests SET status='succeeded', result=? WHERE custom_id=?").run(resultStr, customId);
+    return;
+  }
+  const row = memBatchRows.get(customId);
+  if (row) { row.status = 'succeeded'; row.result = resultStr; }
+  else memBatchRows.set(customId, { custom_id: customId, key_hash: null, batch_id: null, status: 'succeeded', result: resultStr, created_at: Date.now() });
+}
+
+function batchStoreDelete(customId) {
+  const db = batchDb();
+  if (db) { db.prepare('DELETE FROM claude_batch_requests WHERE custom_id=?').run(customId); return; }
+  memBatchRows.delete(customId);
+}
+
+function batchStorePendingByBatch(batchId) {
+  const db = batchDb();
+  if (db) {
+    return db.prepare("SELECT custom_id FROM claude_batch_requests WHERE batch_id=? AND status='pending'").all(batchId).map((r) => r.custom_id);
+  }
+  const out = [];
+  for (const r of memBatchRows.values()) {
+    if (r.batch_id === batchId && r.status === 'pending') out.push(r.custom_id);
+  }
+  return out;
+}
+
+function batchStorePruneOld() {
+  const db = batchDb();
+  if (db) {
+    db.prepare("DELETE FROM claude_batch_requests WHERE created_at < datetime('now','-3 days')").run();
+    return;
+  }
+  const cutoff = Date.now() - BATCH_RETENTION_MS;
+  for (const [k, r] of memBatchRows) {
+    if (Number(r.created_at) < cutoff) memBatchRows.delete(k);
+  }
+}
+
+function fallbackError(msg) {
+  const e = new Error(msg);
+  e.fallback = true;
+  return e;
+}
+
+const batchWaiters = new Map(); // custom_id → [{ resolve, reject, model, opts }]
+const lotsByKey = new Map();    // key → { key, reqs: [{ customId, params, bytes, model, opts }], bytes, timer, opts }
+const activeBatches = new Map(); // batchId → { key, opts, startedAt, timer }
+
+function settleBatchWaiters(customId, fn) {
+  const list = batchWaiters.get(customId) || [];
+  batchWaiters.delete(customId);
+  list.forEach((w, idx) => fn(w, idx));
+}
+
+function dropBatch(batchId, why) {
+  const entry = activeBatches.get(batchId);
+  if (entry && entry.timer) clearTimeout(entry.timer);
+  activeBatches.delete(batchId);
+  const ids = batchStorePendingByBatch(batchId);
+  ids.forEach((id) => {
+    batchStoreDelete(id);
+    settleBatchWaiters(id, (w) => w.reject(fallbackError(why)));
+  });
+}
+
+async function collectBatchResults(batchId, client) {
+  let ok = 0;
+  let bad = 0;
+  const iterable = await client.messages.batches.results(batchId);
+  for await (const r of iterable) {
+    const id = r.custom_id;
+    if (r.result && r.result.type === 'succeeded') {
+      ok += 1;
+      const msg = r.result.message;
+      batchStoreMarkSucceeded(id, JSON.stringify(msg));
+      settleBatchWaiters(id, (w, idx) => {
+        try {
+          const parsed = parseMessage(w.model, msg, w.opts, { batch: true });
+          if (idx > 0 && parsed.usage) parsed.usage.costUsd = 0;
+          w.resolve(parsed);
+        } catch (err) {
+          batchStoreDelete(id); // kết quả hỏng (JSON cắt cụt / sai dạng) → không lưu lại, lần sau gửi lại
+          w.reject(err);
+        }
+      });
+    } else {
+      bad += 1;
+      const why = r.result && r.result.type === 'errored'
+        ? ((r.result.error && r.result.error.error && r.result.error.error.message) || (r.result.error && r.result.error.message) || 'lỗi')
+        : (r.result ? r.result.type : 'lỗi');
+      batchStoreDelete(id);
+      settleBatchWaiters(id, (w) => w.reject(fallbackError(`yêu cầu trong lô ${r.result ? r.result.type : 'lỗi'}: ${why}`)));
+    }
+  }
+  console.log(`[claude-batch] lô ${batchId} xong: ${ok}/${bad}`);
+  batchStorePendingByBatch(batchId).forEach((id) => {
+    batchStoreDelete(id);
+    settleBatchWaiters(id, (w) => w.reject(fallbackError('thiếu kết quả trong lô')));
+  });
+}
+
+function scheduleBatchPoll(batchId) {
+  const entry = activeBatches.get(batchId);
+  if (!entry) return;
+  entry.timer = setTimeout(() => pollBatch(batchId), batchPollMs());
+}
+
+async function pollBatch(batchId) {
+  const entry = activeBatches.get(batchId);
+  if (!entry) return;
+  entry.timer = null;
+  const client = clientFactory(entry.key, entry.opts);
+  if (Date.now() - entry.startedAt >= batchMaxWaitMs()) {
+    activeBatches.delete(batchId);
+    try { await client.messages.batches.cancel(batchId); } catch { /* bỏ qua lỗi cancel */ }
+    dropBatch(batchId, `lô ${batchId} quá thời gian chờ`);
+    return;
+  }
+  let batch;
+  try {
+    batch = await client.messages.batches.retrieve(batchId);
+  } catch (err) {
+    if (err && err.status === 404) {
+      dropBatch(batchId, `lô ${batchId} không còn trên máy chủ`);
+      return;
+    }
+    console.warn(`[claude-batch] hỏi lô ${batchId} lỗi: ${err.message}`);
+    if (activeBatches.has(batchId)) scheduleBatchPoll(batchId);
+    return;
+  }
+  if (batch && batch.processing_status === 'ended') {
+    activeBatches.delete(batchId);
+    try {
+      await collectBatchResults(batchId, client);
+    } catch (err) {
+      dropBatch(batchId, `đọc kết quả lô ${batchId} lỗi: ${err.message}`);
+    }
+    return;
+  }
+  if (activeBatches.has(batchId)) scheduleBatchPoll(batchId);
+}
+
+function watchBatch(batchId, key, opts) {
+  if (activeBatches.has(batchId)) return;
+  activeBatches.set(batchId, { key, opts, startedAt: Date.now(), timer: null });
+  scheduleBatchPoll(batchId);
+}
+
+async function flushLot(key) {
+  const lot = lotsByKey.get(key);
+  if (!lot) return;
+  lotsByKey.delete(key);
+  if (lot.timer) clearTimeout(lot.timer);
+  const reqs = lot.reqs;
+  if (!reqs.length) return;
+  batchStorePruneOld();
+  try {
+    const client = clientFactory(key, lot.opts);
+    const batch = await client.messages.batches.create({
+      requests: reqs.map((r) => ({ custom_id: r.customId, params: r.params })),
+    });
+    batchStoreMarkPending(reqs.map((r) => r.customId), batch.id);
+    console.log(`[claude-batch] đã gửi lô ${batch.id}: ${reqs.length} yêu cầu`);
+    watchBatch(batch.id, key, lot.opts);
+  } catch (err) {
+    reqs.forEach((r) => batchStoreDelete(r.customId));
+    const mapped = mapError(reqs[0].model, err);
+    if (mapped.status !== 429) mapped.fallback = true;
+    reqs.forEach((r) => settleBatchWaiters(r.customId, (w) => w.reject(mapped)));
+  }
+}
+
+async function generateClaudeBatch(model, parts, opts = {}, key) {
+  if (!key) throw new Error('Chưa có API key Claude');
+  const params = buildParams(model, parts, opts);
+  const body = JSON.stringify(params);
+  const keyHash = sha256(key);
+  const customId = sha256(body + keyHash).slice(0, 60);
+
+  const row = batchStoreGet(customId);
+  if (row && row.status === 'succeeded' && row.result) {
+    try {
+      const parsed = parseMessage(model, JSON.parse(row.result), opts, { batch: true });
+      if (parsed.usage) parsed.usage.costUsd = 0;
+      return parsed;
+    } catch {
+      batchStoreDelete(customId); // kết quả đã lưu không dùng được → gửi lại
+    }
+  }
+
+  return new Promise((resolve, reject) => {
+    const existing = batchWaiters.get(customId);
+    if (existing) {
+      existing.push({ resolve, reject, model, opts });
+      return;
+    }
+    batchWaiters.set(customId, [{ resolve, reject, model, opts }]);
+
+    if (row && row.status === 'pending' && row.batch_id) {
+      watchBatch(row.batch_id, key, opts);
+      return;
+    }
+
+    batchStoreUpsertQueued(customId, keyHash);
+    let lot = lotsByKey.get(key);
+    if (!lot) {
+      lot = { key, reqs: [], bytes: 0, timer: null, opts };
+      lotsByKey.set(key, lot);
+    }
+    lot.reqs.push({ customId, params, bytes: body.length, model, opts });
+    lot.bytes += body.length;
+    if (lot.reqs.length >= MAX_BATCH_REQS || lot.bytes >= MAX_BATCH_BYTES) {
+      flushLot(key);
+    } else if (!lot.timer) {
+      lot.timer = setTimeout(() => flushLot(key), batchGatherMs());
+    }
+  });
 }
 
 module.exports = {
@@ -341,6 +637,11 @@ module.exports = {
   withCacheBreak,
   toJsonSchema,
   toClaudeContent,
+  buildParams,
+  buildUsage,
+  parseMessage,
+  resolveEffort,
   generateClaude,
+  generateClaudeBatch,
   _setClientFactory,
 };

@@ -385,6 +385,21 @@ router.put('/claude-budget', (req, res) => {
   }
 });
 
+// Model Claude theo vai trò + bật/tắt chế độ gửi lô (rẻ 50%)
+router.get('/claude-models', (req, res) => {
+  const roles = require('../services/claudeRoles');
+  res.json({ ...roles.getSettings(), options: roles.MODEL_OPTIONS, roles: roles.ROLES });
+});
+router.put('/claude-models', (req, res) => {
+  const roles = require('../services/claudeRoles');
+  try {
+    const settings = roles.saveSettings(req.body || {});
+    res.json({ message: 'Đã lưu', settings });
+  } catch (e) {
+    res.status(400).json({ message: e.message });
+  }
+});
+
 // Kiểm tra key còn dùng được không: chỉ gọi lệnh liệt kê model (KHÔNG tốn lượt chấm bài)
 router.post('/ai-keys/test', async (req, res) => {
   const { apiGet } = require('../services/geminiClient');

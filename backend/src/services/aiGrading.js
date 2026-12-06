@@ -3,6 +3,7 @@ const path = require('path');
 const { parsePartsConfig, partEnabled, describeAnswerKey, describeStudentAnswers } = require('./homeworkParts');
 const { generateJson, generateJsonMulti, isQuotaError } = require('./geminiClient');
 const { withCacheBreak } = require('./claudeClient');
+const claudeRoles = require('./claudeRoles');
 const { preparePages, renderGradedPages } = require('./gradingPages');
 
 // ── Chọn model ───────────────────────────────────────────────────────────────────────
@@ -31,19 +32,33 @@ const LITE_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-f
 const envList = (name) => String(process.env[name] || '').split(',').map((s) => s.trim()).filter(Boolean);
 // ── Claude: ƯU TIÊN CUỐI, chỉ có mặt khi kho key có key Claude ("sk-ant-..."). geminiClient.generateJson chỉ gọi
 // Claude khi mọi key Gemini đã hết lượt (quá 90 giây) / mọi model Gemini quá tải lâu → không tốn credit khi Gemini còn chấm được.
-// Mặc định claude-opus-5-5 (chính xác nhất trong tầm giá); ghi đè CLAUDE_GRADING_MODELS="m1,m2", tắt hẳn: CLAUDE_GRADING_MODELS=off.
-const DEFAULT_CLAUDE_MODELS = ['claude-opus-5-5'];
-function claudeModels() {
+// Model + effort theo từng vai trò cấu hình ở claudeRoles.js; ghi đè CLAUDE_GRADING_MODELS="m1,...", tắt hẳn: CLAUDE_GRADING_MODELS=off.
+function claudeModelsFor(role) {
   if (/^(off|0|none)$/i.test(String(process.env.CLAUDE_GRADING_MODELS || '').trim())) return [];
   try { if (!require('./aiKeys').hasProvider('claude')) return []; } catch { return []; }
   // Ngân sách hôm nay không còn đủ cho thêm 1 bài (đã tiêu + đang giữ chỗ) → tạm bỏ Claude tới 0h, hàng chờ đợi Gemini
   try { if (!require('./claudeBudget').today().canStart) return []; } catch { /* bỏ qua */ }
-  const env = envList('CLAUDE_GRADING_MODELS').filter((m) => /^claude-/.test(m));
-  return env.length ? env : DEFAULT_CLAUDE_MODELS;
+  const m = claudeRoles.modelFor(role);
+  return m ? [m] : [];
+}
+const claudeModels = () => claudeModelsFor('grade1');
+// Lượt 2 của Gemini ưu tiên một model mạnh KHÁC lượt 1 (mặc định gemini-3.8-flash): đỡ tốn lượt gemini-4-hydrogen và
+// hai model khác nhau dễ bắt chỗ đọc nhầm của nhau hơn. Lượt 1 + đối chiếu vẫn hydrogen trước. Ghi đè GEMINI_PASS2_MODEL
+// (off = như lượt 1). Chỉ đổi thứ tự trong danh sách sẵn có → không bao giờ thêm bản Lite / model bị cấm.
+function pass2First(models) {
+  const want = String(process.env.GEMINI_PASS2_MODEL || 'gemini-3.8-flash').trim();
+  if (!want || /^(off|0|none)$/i.test(want) || !models.includes(want)) return models;
+  return [want, ...models.filter((m) => m !== want)];
+}
+function withRole(models, role) {
+  if (!Array.isArray(models)) return models;
+  const list = role === 'grade2' ? pass2First(models) : models;
+  if (!list.some((m) => /^claude-/.test(m))) return list;
+  return [...list.filter((m) => !/^claude-/.test(m)), ...claudeModelsFor(role)];
 }
 function strongModels() {
   const env = envList('GEMINI_GRADING_MODELS').filter(allowed);
-  return [...(env.length ? env : DEFAULT_GRADING_MODELS), ...claudeModels()];
+  return [...(env.length ? env : DEFAULT_GRADING_MODELS), ...claudeModelsFor('grade1')];
 }
 function fallbackModels() {
   const strong = strongModels();
@@ -55,14 +70,14 @@ function fallbackModels() {
 // Chỉ khi hết cả tầng mạnh mới hoãn bài rồi mới dùng tầng dự phòng. Ghi đè: GEMINI_PRECISE_MODELS.
 function preciseModels() {
   const env = envList('GEMINI_PRECISE_MODELS').filter(allowed);
-  return env.length ? [...env, ...claudeModels()] : strongModels();
+  return env.length ? [...env, ...claudeModelsFor('grade1')] : strongModels();
 }
 // Toàn bộ thứ tự dùng khi chấm: tầng mạnh trước, tầng dự phòng sau
 function gradingModels() {
   return [...strongModels(), ...fallbackModels()];
 }
 // Việc nhẹ (đọc đáp án, tóm tắt chủ đề): Lite Gemini trước; hết hẳn mới tới Claude (1 lượt/đề, effort thấp → vài xu)
-const liteModels = () => [...LITE_MODELS, ...claudeModels()];
+const liteModels = () => [...LITE_MODELS, ...claudeModelsFor('light')];
 
 function fileToBase64(filePath) {
   return fs.readFileSync(filePath).toString('base64');
@@ -561,7 +576,14 @@ ${hasAnswerFile ? '\nTài liệu đính kèm ngay sau đây là FILE ĐÁP ÁN /
   const genOpts = { thinkingLevel: 'high', mediaResolution: 'MEDIA_RESOLUTION_HIGH', maxOutputTokens: multi ? 65536 : 32768 };
   // Batch (rẻ 50%) cho chấm nền; giáo viên bấm "chấm lại" đang chờ kết quả → gọi thường (realtime).
   const useBatch = !realtime;
-  const gradeReq = (v, subset) => ({ models: all, parts: [...partsFor(subset), gradeTask(v, subset)], opts: { ...genOpts, schema: multi ? GROUP_GRADE_SCHEMA : GRADE_SCHEMA } });
+  const gradeReq = (v, subset) => {
+    const role = v === 1 ? 'grade1' : 'grade2';
+    return {
+      models: withRole(all, role),
+      parts: [...partsFor(subset), gradeTask(v, subset)],
+      opts: { ...genOpts, claudeEffort: claudeRoles.effortFor(role), schema: multi ? GROUP_GRADE_SCHEMA : GRADE_SCHEMA },
+    };
+  };
   // JSON trả về → Map(idx học sinh → kết quả đã chuẩn hóa)
   const extract = (r, subset) => {
     const out = new Map();
@@ -592,7 +614,8 @@ ${hasAnswerFile ? '\nTài liệu đính kèm ngay sau đây là FILE ĐÁP ÁN /
     const missing = S.filter((s) => !m.has(s.idx) && (run1.has(s.idx) || run2.has(s.idx)));
     if (!missing.length) continue;
     try {
-      const r = await generateJson(all, [...partsFor(missing), gradeTask(v, missing)], gradeReq(v, missing).opts);
+      const req = gradeReq(v, missing);
+      const r = await generateJson(req.models, req.parts, { ...req.opts, claudeBatch: useBatch });
       usage.push({ step: `run${v}`, model: r.model, usage: r.usage, students: missing.length, who: missing.map((x) => x.idx) });
       extract(r, missing).forEach((val, k) => m.set(k, val));
     } catch (err) {
@@ -653,7 +676,11 @@ NHIỆM VỤ — ĐỐI CHIẾU VÀ CHỐT ĐIỂM CÁC Ý LỆCH${multi ? ' (l�
 Trả về JSON theo schema.`,
     };
     try {
-      const [rv] = await generateJsonMulti([{ models: all, parts: [...partsFor(toReview), reviewTask], opts: { ...genOpts, schema: multi ? GROUP_REVIEW_SCHEMA : REVIEW_SCHEMA } }], { batch: useBatch });
+      const [rv] = await generateJsonMulti([{
+        models: withRole(all, 'review'),
+        parts: [...partsFor(toReview), reviewTask],
+        opts: { ...genOpts, claudeEffort: claudeRoles.effortFor('review'), schema: multi ? GROUP_REVIEW_SCHEMA : REVIEW_SCHEMA },
+      }], { batch: useBatch });
       if (rv.status !== 'fulfilled') throw rv.reason;
       const r = rv.value;
       usage.push({ step: 'review', model: r.model, usage: r.usage, students: toReview.length, who: toReview.map((x) => x.idx) });
@@ -707,7 +734,7 @@ Trả về JSON theo schema.`,
 
   // ── Kết quả từng học sinh ───────────────────────────────────────────────────────────────────
   // Có bước nào (chấm lần 1/2, đối chiếu) không chạy trên tầng chính xác nhất → gắn cờ "nên xem lại"
-  const precise = preciseModels();
+  const precise = [...new Set([...preciseModels(), ...claudeRoles.allRoleModels()])];
   const fallbackUsed = [...new Set(usage.map((u) => u.model).filter((m) => m && !precise.includes(m)))];
   const usedFallback = fallbackUsed.length > 0;
   for (const s of S) {
@@ -871,7 +898,7 @@ Yêu cầu BẮT BUỘC:
 - Trả lời ngắn: ghi đúng đáp án (số/biểu thức) như trong file.
 - Câu nào THỰC SỰ không tìm thấy đáp án thì để null tại vị trí đó (đừng đoán bừa).`;
 
-  const r = await generateJson(liteModels(), [{ text: prompt }, buildInlinePart(answerFilePath)], { thinkingLevel: 'low', temperature: 0.1, maxOutputTokens: 4096 });
+  const r = await generateJson(liteModels(), [{ text: prompt }, buildInlinePart(answerFilePath)], { thinkingLevel: 'low', claudeEffort: claudeRoles.effortFor('light'), temperature: 0.1, maxOutputTokens: 4096 });
   const out = normalizeExtractedKey(r.json, cfg);
   const cnt = (a) => (Array.isArray(a) ? a.filter((x) => x != null).length : 0);
   console.log(`[aiGrading] Trích đáp án từ file (${r.model}): TN=${cnt(out.multiple_choice)} ĐS=${cnt(out.true_false)} TLN=${cnt(out.short_answer)}`);
@@ -887,7 +914,7 @@ NHIỆM VỤ: đọc khái quát toàn bộ tài liệu và cho biết chủ đ�
 
 Chỉ trả về JSON THUẦN (không kèm giải thích, không markdown): {"overview": "<câu mô tả>"}`;
 
-  const r = await generateJson(liteModels(), [{ text: prompt }, buildInlinePart(answerFilePath)], { thinkingLevel: 'low', temperature: 0.1, maxOutputTokens: 1024 });
+  const r = await generateJson(liteModels(), [{ text: prompt }, buildInlinePart(answerFilePath)], { thinkingLevel: 'low', claudeEffort: claudeRoles.effortFor('light'), temperature: 0.1, maxOutputTokens: 1024 });
   const overview = String((r.json && r.json.overview) || '').trim().slice(0, 150);
   console.log(`[aiGrading] Đã tạo quy chuẩn nhận xét (${r.model}): "${overview}"`);
   return overview ? { overview } : null;
@@ -915,4 +942,4 @@ function normalizeExtractedKey(parsed, cfg) {
   return out;
 }
 
-module.exports = { gradeSubmission, gradeGroup, extractAnswerKey, generateFeedbackRubric, normalizeResult, gradingModels, strongModels, fallbackModels, preciseModels, BANNED_MODELS };
+module.exports = { withRole, gradeSubmission, gradeGroup, extractAnswerKey, generateFeedbackRubric, normalizeResult, gradingModels, strongModels, fallbackModels, preciseModels, BANNED_MODELS };

@@ -6,7 +6,7 @@ const { gradeSubmission, gradeGroup, extractAnswerKey, preciseModels, gradingMod
 const { needsAiGrading, hasAnswerKey, parsePartsConfig, partEnabled, missingKeyIndices, applyExtractedKeys, PART_LABELS, parseHsaConfig, hasHsaAnswerKey } = require('./homeworkParts');
 const { settleBest } = require('./bestAttempt');
 const { removeGradedFiles } = require('./gradingPages');
-const { batchEnabled } = require('./geminiClient');
+const { batchEnabled, claudeBatchActive } = require('./geminiClient');
 const aiKeys = require('./aiKeys');
 const { lessonsFor, commonErrorHints } = require('./gradingLessons');
 const { scoreStructured, scoreHsa, partMax, round2, rawMaxScore, scaleToTarget, composeAutoFeedback, composeEssayFeedback, essayDetailsOf } = require('./homeworkScoring');
@@ -131,7 +131,7 @@ function enqueue(submissionId, kind = 'hw') {
 function concurrency() {
   const env = Number(process.env.GRADING_CONCURRENCY);
   if (env > 0) return env;
-  return batchEnabled() ? 8 : 2;
+  return batchEnabled() || claudeBatchActive() ? 8 : 2;
 }
 
 function processQueue() {

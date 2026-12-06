@@ -32,6 +32,7 @@ function postJson(url, key, payload, timeoutMs) {
 
 const keys = require('./aiKeys');
 const claude = require('./claudeClient');
+const claudeRoles = require('./claudeRoles');
 const geminiKeys = () => keys.allKeys().filter((k) => k.provider === 'gemini');
 
 // Tiền Claude đã tiêu + trần mỗi ngày (cài ở trang Admin → AI chấm bài): xem claudeBudget.js
@@ -210,6 +211,7 @@ async function generateClaude(models, parts, opts = {}) {
     throw e;
   }
   let lastErr;
+  const useBatch = Boolean(opts.claudeBatch && claudeRoles.batchOn());
   const first = (parts.find((p) => p && typeof p.text === 'string') || {}).text || '';
   const sticky = parseInt(require('crypto').createHash('sha1').update(first).digest('hex').slice(0, 8), 16);
   const busyUntil = Date.now() + 10 * 60_000;
@@ -221,19 +223,32 @@ async function generateClaude(models, parts, opts = {}) {
       let modelBroken = false;
       for (const key of list) {
         if (!keys.usableNow(key, model)) continue;
-        if (keys.busy(key, model)) { skippedBusy = true; continue; }
+        if (!useBatch && keys.busy(key, model)) { skippedBusy = true; continue; }
         let overloadTries = 0;
         for (;;) {
           const t0 = Date.now();
           try {
-            keys.acquire(key, model);
             let r;
-            try { r = await claude.generateClaude(model, parts, opts, key); } finally { keys.release(key, model); }
+            let usedBatch = false;
+            if (useBatch) {
+              try {
+                r = await claude.generateClaudeBatch(model, parts, opts, key);
+                usedBatch = true;
+              } catch (bErr) {
+                if (!bErr || !bErr.fallback) throw bErr;
+                console.warn(`[claude] ${model} [${keys.mask(key)}] lô lỗi (${String(bErr.message).replace(/\s+/g, ' ').slice(0, 120)}) → gọi trực tiếp`);
+                keys.acquire(key, model);
+                try { r = await claude.generateClaude(model, parts, opts, key); } finally { keys.release(key, model); }
+              }
+            } else {
+              keys.acquire(key, model);
+              try { r = await claude.generateClaude(model, parts, opts, key); } finally { keys.release(key, model); }
+            }
             keys.markOk(key);
             const u = r.usage || {};
             budget.recordSpend(u);
             // Luôn ghi log (kể cả không bật GRADING_DEBUG) để theo dõi tiền Claude đã tiêu
-            console.log(`[claude] ${r.model || model} [${keys.mask(key)}] OK ${Math.round((Date.now() - t0) / 1000)}s in=${u.promptTokenCount || 0} cacheR=${u.cachedContentTokenCount || 0} cacheW=${u.cacheWriteTokens || 0} out=${u.candidatesTokenCount || 0} ≈$${(u.costUsd || 0).toFixed(4)}`);
+            console.log(`[claude] ${r.model || model}${usedBatch ? ' (lô −50%)' : ''} [${keys.mask(key)}] OK ${Math.round((Date.now() - t0) / 1000)}s in=${u.promptTokenCount || 0} cacheR=${u.cachedContentTokenCount || 0} cacheW=${u.cacheWriteTokens || 0} out=${u.candidatesTokenCount || 0} ≈$${(u.costUsd || 0).toFixed(4)}`);
             return { ...r, model: r.model || model, key: keys.mask(key) };
           } catch (err) {
             lastErr = err;
@@ -486,7 +501,8 @@ async function runBatch(model, requests, key, { maxWaitMs, label = 'cham-bai' } 
 // Chạy nhiều request: ưu tiên Batch (rẻ 50%) trên key hỗ trợ, lỗi thì gọi thường (vẫn xoay key/model).
 // requests: [{ parts, opts, models }]. Trả về mảng kiểu Promise.allSettled ({ status, value | reason }).
 async function generateJsonMulti(requests, { batch = true, maxWaitMin } = {}) {
-  const realtime = () => Promise.allSettled(requests.map((r) => generateJson(r.models, r.parts, r.opts)));
+  const withBatch = (r) => ({ ...(r.opts || {}), claudeBatch: !!batch });
+  const realtime = () => Promise.allSettled(requests.map((r) => generateJson(r.models, r.parts, withBatch(r))));
   if (!batch || process.env.GEMINI_BATCH === '0') return realtime();
   const maxWaitMs = (Number(maxWaitMin || process.env.GEMINI_BATCH_MAX_WAIT_MIN) || 180) * 60_000;
   for (const model of requests[0].models) {
@@ -497,7 +513,7 @@ async function generateJsonMulti(requests, { batch = true, maxWaitMin } = {}) {
         return Promise.all(out.map(async (v, i) => {
           if (!(v instanceof Error)) return { status: 'fulfilled', value: v };
           console.warn(`[gemini] ${v.message} → gọi thường yêu cầu này`);
-          try { return { status: 'fulfilled', value: await generateJson(requests[i].models, requests[i].parts, requests[i].opts) }; } catch (e) { return { status: 'rejected', reason: e }; }
+          try { return { status: 'fulfilled', value: await generateJson(requests[i].models, requests[i].parts, withBatch(requests[i])) }; } catch (e) { return { status: 'rejected', reason: e }; }
         }));
       } catch (err) {
         if (err.nextKey) continue; // key này hết lượt / không hỗ trợ batch → key khác
@@ -511,4 +527,16 @@ async function generateJsonMulti(requests, { batch = true, maxWaitMin } = {}) {
   return realtime();
 }
 
-module.exports = { generateJson, generateJsonMulti, generateGemini, claudeSpendToday, generateOnce, isRetryableModelError, isQuotaError, isKeyError, batchEnabled, apiGet };
+function claudeBatchActive() {
+  try {
+    if (!claudeRoles.batchOn() || !keys.hasProvider('claude')) return false;
+    if (!budget.today().canStart) return false;
+    const gModels = require('./aiGrading').strongModels().filter((m) => !claude.isClaudeModel(m));
+    if (!gModels.length) return true;
+    return keys.nextAvailableAt(gModels) > Date.now() + 90_000;
+  } catch {
+    return false;
+  }
+}
+
+module.exports = { generateJson, generateJsonMulti, generateGemini, claudeSpendToday, claudeBatchActive, generateOnce, isRetryableModelError, isQuotaError, isKeyError, batchEnabled, apiGet };

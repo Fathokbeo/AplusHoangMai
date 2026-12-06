@@ -131,5 +131,91 @@ const apiErr = (status, message, headers = {}) => () => {
   assert.ok(order.indexOf('B:send') > order.indexOf('start'), 'B chỉ gửi sau khi A đã bắt đầu trả lời (cache đã ghi)');
   assert.ok(Date.now() - t0 < 1000, 'không chờ quá lâu');
 
+  // 8) resolveEffort: env CLAUDE_EFFORT > opts.claudeEffort > opts.thinkingLevel
+  delete process.env.CLAUDE_EFFORT;
+  assert.strictEqual(cc.resolveEffort({ claudeEffort: 'low', thinkingLevel: 'high' }), 'low');
+  assert.strictEqual(cc.resolveEffort({ thinkingLevel: 'high' }), 'high');
+  process.env.CLAUDE_EFFORT = 'medium';
+  assert.strictEqual(cc.resolveEffort({ claudeEffort: 'high' }), 'medium');
+  delete process.env.CLAUDE_EFFORT;
+
+  // 9) Batch API: 2 yêu cầu cùng key → đúng 1 lần create; costUsd = nửa giá realtime; gọi lại y hệt → không create, costUsd = 0
+  process.env.CLAUDE_BATCH_GATHER_MS = '30';
+  process.env.CLAUDE_BATCH_POLL_MS = '20';
+  process.env.CLAUDE_BATCH_MAX_WAIT_MIN = '1';
+  let batchCreateCount = 0;
+  let batchCancelCount = 0;
+  let batchSeq = 0;
+  let batchNeverEnds = false;
+  const batchStore = new Map();
+  cc._setClientFactory((apiKey) => ({
+    messages: {
+      stream: (params) => { calls.push({ apiKey, params }); return fakeStream(params); },
+      batches: {
+        async create({ requests }) {
+          batchCreateCount += 1;
+          const id = `msgbatch_${++batchSeq}`;
+          batchStore.set(id, { requests, polls: 0 });
+          return { id, processing_status: 'in_progress' };
+        },
+        async retrieve(id) {
+          const b = batchStore.get(id);
+          b.polls += 1;
+          if (batchNeverEnds) return { id, processing_status: 'in_progress' };
+          return { id, processing_status: b.polls >= 2 ? 'ended' : 'in_progress' };
+        },
+        async results(id) {
+          const b = batchStore.get(id);
+          return (async function* () {
+            for (const req of b.requests) {
+              yield {
+                custom_id: req.custom_id,
+                result: {
+                  type: 'succeeded',
+                  message: {
+                    model: req.params.model,
+                    stop_reason: 'end_turn',
+                    content: [{ type: 'text', text: JSON.stringify({ q: req.params.messages[0].content[0].text }) }],
+                    usage: { input_tokens: 1000, output_tokens: 500, cache_creation_input_tokens: 0, cache_read_input_tokens: 0 },
+                  },
+                },
+              };
+            }
+          }());
+        },
+        async cancel(id) {
+          batchCancelCount += 1;
+          return { id, processing_status: 'canceling' };
+        },
+      },
+    },
+  }));
+
+  const [b1, b2] = await Promise.all([
+    cc.generateClaudeBatch('claude-sonnet-5-5', [{ text: 'batch-req-1' }], { claudeEffort: 'high' }, KEY),
+    cc.generateClaudeBatch('claude-sonnet-5-5', [{ text: 'batch-req-2' }], { claudeEffort: 'medium' }, KEY),
+  ]);
+  assert.strictEqual(batchCreateCount, 1, '2 yêu cầu cùng key phải gom thành đúng 1 lần create');
+  assert.deepStrictEqual(b1.json, { q: 'batch-req-1' });
+  assert.deepStrictEqual(b2.json, { q: 'batch-req-2' });
+  const rtCost = cc.buildUsage('claude-sonnet-5-5', { input_tokens: 1000, output_tokens: 500 }).costUsd;
+  assert.strictEqual(b1.usage.batch, true);
+  assert.ok(Math.abs(b1.usage.costUsd - rtCost * 0.5) < 1e-12, 'costUsd lô phải bằng đúng nửa giá realtime');
+
+  // Gọi lại y hệt → lấy kết quả đã lưu, không create thêm, costUsd = 0
+  const b1Again = await cc.generateClaudeBatch('claude-sonnet-5-5', [{ text: 'batch-req-1' }], { claudeEffort: 'high' }, KEY);
+  assert.strictEqual(batchCreateCount, 1, 'gọi lại y hệt không được tạo lô mới');
+  assert.deepStrictEqual(b1Again.json, { q: 'batch-req-1' });
+  assert.strictEqual(b1Again.usage.costUsd, 0, 'dùng lại kết quả đã lưu thì costUsd = 0');
+
+  // 10) Batch quá MAX_WAIT → cancel + reject e.fallback=true
+  batchNeverEnds = true;
+  process.env.CLAUDE_BATCH_MAX_WAIT_MIN = '0.0005'; // 30ms
+  await assert.rejects(
+    cc.generateClaudeBatch('claude-sonnet-5-5', [{ text: 'batch-timeout-req' }], {}, KEY),
+    (err) => err && err.fallback === true,
+  );
+  assert.strictEqual(batchCancelCount, 1, 'quá hạn chờ phải gọi batches.cancel');
+
   console.log('claudeClient: tất cả test hợp đồng ĐẠT');
 })().catch((e) => { console.error('TRƯỢT:', e); process.exit(1); });
