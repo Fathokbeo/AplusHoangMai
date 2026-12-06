@@ -149,7 +149,8 @@ export default function AiKeys() {
         </div>
       </div>
 
-      {keys.some((k) => k.provider === 'claude') && <ClaudeCredit />}
+      {/* Luôn hiện: cài trần chi tiêu trước khi thêm key Claude cũng được */}
+      <ClaudeCredit hasKey={keys.some((k) => k.provider === 'claude' && k.active)} />
 
       <div className="card" style={{ padding: '1rem', marginBottom: 16 }}>
         <div style={{ fontWeight: 700, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><KeyRound size={16} /> Thêm key</div>

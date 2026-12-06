@@ -29,7 +29,7 @@ const usd = (n: number | null | undefined) => (n == null ? '—' : `$${n.toFixed
 const tok = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e3 ? `${Math.round(n / 1e3)}k` : String(n || 0));
 const dmy = (d: string) => d.split('-').reverse().join('/');
 
-export default function ClaudeCredit() {
+export default function ClaudeCredit({ hasKey = true }: { hasKey?: boolean }) {
   const [r, setR] = useState<Report | null>(null);
   const [mode, setMode] = useState<Mode>('monthly');
   const [total, setTotal] = useState('');
@@ -71,6 +71,11 @@ export default function ClaudeCredit() {
   return (
     <div className="card" style={{ padding: '1rem', marginBottom: 16 }}>
       <div style={{ fontWeight: 700, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><Wallet size={16} /> Credit Claude</div>
+      {!hasKey && (
+        <div style={{ fontSize: '0.8rem', color: '#E65100', background: '#FFF3E0', borderRadius: 8, padding: '6px 10px', marginBottom: 10 }}>
+          Chưa có key Claude đang bật — Claude chưa chấm bài nào. Có thể cài giới hạn chi tiêu trước, rồi dán key dạng sk-ant-... ở ô "Thêm key" bên dưới.
+        </div>
+      )}
 
       {/* Hôm nay + tổng */}
       <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', marginBottom: 12 }}>
