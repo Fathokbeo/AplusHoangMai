@@ -576,6 +576,24 @@ function initSchema() {
   `);
   // Đề cương: file đề cương (PDF / ảnh) để xem trước ngay trên trang — JSON [{ file, name }] trong uploads/outlines
   addCol('outlines', 'outline_files', 'TEXT');
+  // Năm học (vd "2026-2027") cho Đề thi thử và Đề cương; backfill 1 lần từ created_at (tháng >= 8 → Y-(Y+1))
+  addCol('mock_exams', 'school_year', 'TEXT');
+  addCol('outlines', 'school_year', 'TEXT');
+  if (!db.prepare("SELECT 1 FROM site_settings WHERE key='school_year_backfilled'").get()) {
+    const backfillSql = (table) => `
+      UPDATE ${table}
+      SET school_year = CASE
+        WHEN CAST(strftime('%m', COALESCE(created_at, CURRENT_TIMESTAMP)) AS INTEGER) >= 8
+          THEN CAST(strftime('%Y', COALESCE(created_at, CURRENT_TIMESTAMP)) AS INTEGER) || '-' || (CAST(strftime('%Y', COALESCE(created_at, CURRENT_TIMESTAMP)) AS INTEGER) + 1)
+        ELSE (CAST(strftime('%Y', COALESCE(created_at, CURRENT_TIMESTAMP)) AS INTEGER) - 1) || '-' || CAST(strftime('%Y', COALESCE(created_at, CURRENT_TIMESTAMP)) AS INTEGER)
+      END
+      WHERE school_year IS NULL`;
+    db.transaction(() => {
+      db.exec(backfillSql('mock_exams'));
+      db.exec(backfillSql('outlines'));
+      db.prepare("INSERT INTO site_settings (key, value) VALUES ('school_year_backfilled', '1')").run();
+    })();
+  }
 
   // Gộp "Kinh nghiệm & Thành tích" vào "Các hoạt động" (chạy 1 lần): chép từng mục sang bảng activities,
   // ảnh được CHÉP (không di chuyển) sang uploads/activities. Bảng achievements giữ nguyên làm bản lưu.

@@ -185,6 +185,31 @@ function preparePages(filePaths) {
 // ── Vẽ kết quả chấm ───────────────────────────────────────────────────────────────────
 const COLORS = { correct: '#1B8A2E', partial: '#E07000', wrong: '#D50000', missing: '#D50000' };
 
+// Đổi box_2d [ymin, xmin, ymax, xmax] (thang 0..1000, theo ảnh GỐC) sang tọa độ của ảnh sau khi xoay
+// `deg` độ theo chiều kim đồng hồ. Box sai định dạng → trả nguyên để boxToRect tự loại.
+function rotateBox(box, deg) {
+  if (!deg || !Array.isArray(box) || box.length !== 4) return box;
+  const [y0, x0, y1, x1] = box.map(Number);
+  if (deg === 90) return [x0, 1000 - y1, x1, 1000 - y0];
+  if (deg === 180) return [1000 - y1, 1000 - x1, 1000 - y0, 1000 - x0];
+  if (deg === 270) return [1000 - x1, y0, 1000 - x0, y1];
+  return box;
+}
+
+// Vẽ ảnh lên canvas mới đã xoay `deg` độ theo chiều kim đồng hồ.
+function rotatedCanvas(img, deg) {
+  const swap = deg === 90 || deg === 270;
+  const W = swap ? img.height : img.width, H = swap ? img.width : img.height;
+  const c = createCanvas(W, H);
+  const g = c.getContext('2d');
+  if (deg === 90) { g.translate(W, 0); g.rotate(Math.PI / 2); }
+  else if (deg === 180) { g.translate(W, H); g.rotate(Math.PI); }
+  else if (deg === 270) { g.translate(0, H); g.rotate(-Math.PI / 2); }
+  g.drawImage(img, 0, 0, img.width, img.height);
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  return c;
+}
+
 // box_2d chuẩn Gemini: [ymin, xmin, ymax, xmax] theo thang 0..1000 → pixel. Sai định dạng → null.
 function boxToRect(box, W, H) {
   if (!Array.isArray(box) || box.length !== 4 || !box.every((v) => Number.isFinite(Number(v)))) return null;
@@ -229,7 +254,9 @@ function label(g, raw, x, y, size, color) {
 }
 const fmt = (n) => String(Math.round(Number(n) * 100) / 100).replace('.', ',');
 
-// pages: kết quả preparePages. final: { page_order, items[] } đã chuẩn hóa (xem aiGrading.normalizeResult).
+// pages: kết quả preparePages. final: { page_order, page_rotation, items[] } đã chuẩn hóa (xem aiGrading.normalizeResult).
+// page_rotation[i] = số độ xoay (theo chiều kim đồng hồ) để trang gốc i+1 đứng thẳng — ảnh chụp ngang/lộn ngược
+// mà không có EXIF được xoay lại ở đây; tọa độ AI trả (theo ảnh gốc) được đổi theo.
 // opts: { prefix (tên file), score, maxScore }. Trả về [{ name, page (chỉ số trang gốc), file, filePage }].
 async function renderGradedPages(pages, final, opts = {}) {
   if (!pages || pages.length === 0) return [];
@@ -240,10 +267,11 @@ async function renderGradedPages(pages, final, opts = {}) {
     const page = pages.find((p) => p.index === order[k]);
     if (!page) continue;
     const img = await loadImage(page.jpeg);
-    const W = img.width, H = img.height;
-    const c = createCanvas(W, H);
+    const rot = Array.isArray(final.page_rotation) ? Number(final.page_rotation[page.index - 1]) || 0 : 0;
+    const c = rotatedCanvas(img, rot);
+    const W = c.width, H = c.height;
     const g = c.getContext('2d');
-    g.drawImage(img, 0, 0, W, H);
+    const rectOf = (box) => boxToRect(rotateBox(box, rot), W, H);
     const s = Math.max(26, Math.round(Math.min(W, H) * 0.035)); // cỡ dấu ✓/✗
     const fs1 = Math.max(18, Math.round(s * 0.62));            // cỡ chữ nhãn
 
@@ -269,7 +297,7 @@ async function renderGradedPages(pages, final, opts = {}) {
       // Gạch / khoanh chỗ sai
       for (const er of it.errors || []) {
         if (er.page !== page.index) continue;
-        const r = boxToRect(er.box_2d, W, H);
+        const r = rectOf(er.box_2d);
         if (!r) continue;
         errNo += 1;
         er.mark_no = errNo; // để danh sách lý do ghi "(1)", "(2)"... khớp số trên ảnh
@@ -295,7 +323,7 @@ async function renderGradedPages(pages, final, opts = {}) {
       }
       // Dấu đúng/sai + điểm của ý
       if (it.page !== page.index) continue;
-      const r = boxToRect(it.box_2d, W, H);
+      const r = rectOf(it.box_2d);
       if (!r) continue;
       const color = COLORS[it.status] || COLORS.partial;
       // Dấu vừa với chiều cao dòng của ý (các câu trắc nghiệm nằm sát nhau) và căn giữa theo dòng đó
@@ -323,7 +351,7 @@ async function renderGradedPages(pages, final, opts = {}) {
 
     const name = `${opts.prefix || 'graded'}_${k + 1}.jpg`;
     fs.writeFileSync(path.join(GRADED_DIR, name), c.toBuffer('image/jpeg', 85));
-    out.push({ name, page: page.index, file: page.file, filePage: page.filePage });
+    out.push({ name, page: page.index, file: page.file, filePage: page.filePage, ...(rot ? { rotate: rot } : {}) });
   }
   return out;
 }
@@ -354,4 +382,4 @@ module.exports = {
   preparePages, preparePagesRaw,
   // Vẽ kết quả lên ảnh cũng giải mã ảnh → cùng hàng đợi xử lý ảnh
   renderGradedPages: (...args) => withImageSlot(() => renderGradedPages(...args)),
-  removeGradedFiles, gradedPagesForStudent, boxToRect, GRADED_DIR };
+  removeGradedFiles, gradedPagesForStudent, boxToRect, rotateBox, GRADED_DIR };

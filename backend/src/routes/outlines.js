@@ -46,10 +46,18 @@ function videoOf(value, type) {
   return type === 'local' ? { url: fileUrl(value), is_file: true } : { url: value, is_file: false };
 }
 
+// Năm học dạng "YYYY-(YYYY+1)" (vd "2026-2027"); rỗng → null; sai định dạng → 'invalid'
+function parseSchoolYear(v) {
+  const s = String(v ?? '').trim();
+  if (!s) return null;
+  const m = /^(\d{4})-(\d{4})$/.exec(s);
+  return m && Number(m[2]) === Number(m[1]) + 1 ? s : 'invalid';
+}
+
 // Dữ liệu gửi ra ngoài (khách / học sinh): chỉ các thông tin để xem, có sẵn đường dẫn file
 function publicOutline(o) {
   return {
-    id: o.id, grade: o.grade, section_id: o.section_id || null, title: o.title, content: o.content || '',
+    id: o.id, grade: o.grade, section_id: o.section_id || null, school_year: o.school_year || null, title: o.title, content: o.content || '',
     display_order: o.display_order || 0, updated_at: o.updated_at || o.created_at,
     lecture_video: videoOf(o.lecture_video, o.lecture_video_type),
     solution_video: videoOf(o.solution_video, o.solution_video_type),
@@ -130,9 +138,11 @@ manageRouter.post('/', outlineFiles, (req, res) => {
   const db = getDb();
   const title = String(b.title || '').trim();
   const grade = parseGrade(b.grade);
+  const schoolYear = parseSchoolYear(b.school_year);
   const lecture = videoFromBody(req, 'lecture_video', null);
   const solution = videoFromBody(req, 'solution_video', null);
   const err = !title ? 'Cần tiêu đề đề cương' : !grade ? 'Cần chọn lớp cho đề cương'
+    : schoolYear === 'invalid' ? 'Năm học không hợp lệ (vd 2026-2027)'
     : lecture === 'invalid' || solution === 'invalid' ? 'Link video phải bắt đầu bằng http:// hoặc https://'
     : b.answer_url && !parseUrl(b.answer_url) ? 'Link đáp án phải bắt đầu bằng http:// hoặc https://' : null;
   if (err) { dropUploads(req); return res.status(400).json({ message: err }); }
@@ -141,11 +151,11 @@ manageRouter.post('/', outlineFiles, (req, res) => {
   const [lt, lv] = lecture || [null, null];
   const [st, sv] = solution || [null, null];
   const r = db.prepare(`
-    INSERT INTO outlines (grade,section_id,title,content,lecture_video,lecture_video_type,answer_files,answer_url,solution_video,solution_video_type,display_order,active,created_by,outline_files,updated_at)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)
+    INSERT INTO outlines (grade,section_id,title,content,lecture_video,lecture_video_type,answer_files,answer_url,solution_video,solution_video_type,display_order,active,created_by,outline_files,school_year,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,CURRENT_TIMESTAMP)
   `).run(grade, parseSection(db, b.section_id, grade), title.slice(0, 300), String(b.content || '').trim() || null,
     lv, lt, answers.length ? JSON.stringify(answers) : null, parseUrl(b.answer_url),
-    sv, st, parseInt(b.display_order) || 0, isOff(b.active) ? 0 : 1, req.user.id, docs.length ? JSON.stringify(docs) : null);
+    sv, st, parseInt(b.display_order) || 0, isOff(b.active) ? 0 : 1, req.user.id, docs.length ? JSON.stringify(docs) : null, schoolYear);
   res.status(201).json({ id: r.lastInsertRowid });
 });
 
@@ -159,6 +169,11 @@ manageRouter.put('/:id', outlineFiles, (req, res) => {
   const fail = (message) => { dropUploads(req); res.status(400).json({ message }); };
 
   if (b.title !== undefined) { if (!String(b.title).trim()) return fail('Cần tiêu đề đề cương'); set('title', String(b.title).trim().slice(0, 300)); }
+  if (b.school_year !== undefined) {
+    const sy = parseSchoolYear(b.school_year);
+    if (sy === 'invalid') return fail('Năm học không hợp lệ (vd 2026-2027)');
+    set('school_year', sy);
+  }
   if (b.content !== undefined) set('content', String(b.content).trim() || null);
   if (b.display_order !== undefined) set('display_order', parseInt(b.display_order) || 0);
   if (b.active !== undefined) set('active', isOff(b.active) ? 0 : 1);

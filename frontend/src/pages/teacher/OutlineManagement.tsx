@@ -7,6 +7,7 @@ import { toast } from '../../components/Toast';
 import { useAuth } from '../../contexts/AuthContext';
 import useIsMobile from '../../lib/useIsMobile';
 import { MOCK_GRADES } from '../../lib/mockInfoFields';
+import { currentSchoolYear, schoolYearOptions, yearsIn } from '../../lib/schoolYear';
 import type { OutlineData, OutlineSection, OutlineVideoData } from '../public/Outline';
 import { Plus, Edit, Trash2, Eye, EyeOff, FileText, Upload, X, ChevronLeft, Video, PlayCircle, FileCheck, Link2, ExternalLink } from 'lucide-react';
 
@@ -19,7 +20,7 @@ type ManagedOutline = OutlineData & { active: boolean; display_order: number; cr
 type VideoKind = 'lecture_video' | 'solution_video';
 type VideoInput = { mode: 'file' | 'link'; link: string; file?: File };
 
-const emptyForm = { title: '', grade: '', section_id: '', content: '', answer_url: '', display_order: '0', active: true };
+const emptyForm = { title: '', grade: '', section_id: '', school_year: '', content: '', answer_url: '', display_order: '0', active: true };
 const emptyVideo = (): VideoInput => ({ mode: 'file', link: '' });
 const videoInputOf = (v: OutlineVideoData): VideoInput => (v && !v.is_file ? { mode: 'link', link: v.url } : emptyVideo());
 const MAX_ANSWER_FILES = 10;
@@ -100,6 +101,7 @@ export default function OutlineManagement() {
   const [outlines, setOutlines] = useState<ManagedOutline[] | null>(null);
   const [sections, setSections] = useState<OutlineSection[]>([]);
   const [gradeFilter, setGradeFilter] = useState<'all' | number>('all');
+  const [yearFilter, setYearFilter] = useState<string>('all');
   const [modal, setModal] = useState(false);
   const [editing, setEditing] = useState<ManagedOutline | null>(null);
   const [form, setForm] = useState(emptyForm);
@@ -119,14 +121,14 @@ export default function OutlineManagement() {
 
   const openCreate = () => {
     setEditing(null);
-    setForm({ ...emptyForm, grade: typeof gradeFilter === 'number' ? String(gradeFilter) : '' });
+    setForm({ ...emptyForm, grade: typeof gradeFilter === 'number' ? String(gradeFilter) : '', school_year: currentSchoolYear() });
     setVideos({ lecture_video: emptyVideo(), solution_video: emptyVideo() });
     setPicked(noPicked()); setModal(true);
   };
   const openEdit = (o: ManagedOutline) => {
     setEditing(o);
     setForm({
-      title: o.title, grade: String(o.grade), section_id: o.section_id ? String(o.section_id) : '', content: o.content || '',
+      title: o.title, grade: String(o.grade), section_id: o.section_id ? String(o.section_id) : '', school_year: o.school_year || '', content: o.content || '',
       answer_url: o.answer_url || '', display_order: String(o.display_order ?? 0), active: !!o.active,
     });
     setVideos({ lecture_video: videoInputOf(o.lecture_video), solution_video: videoInputOf(o.solution_video) });
@@ -185,7 +187,11 @@ export default function OutlineManagement() {
     await refreshEditing(editing.id);
   };
 
-  const list = outlines || [];
+  // Lọc theo năm học trước khi chia lớp để số đếm trên chip khớp năm học đang chọn
+  const rawList = outlines || [];
+  const years = yearsIn(rawList);
+  const hasBlankYear = rawList.some((o) => !o.school_year);
+  const list = rawList.filter((o) => (yearFilter === 'all' ? true : yearFilter === '' ? !o.school_year : o.school_year === yearFilter));
   const byGrade = new Map<number, ManagedOutline[]>();
   list.forEach((o) => byGrade.set(Number(o.grade), [...(byGrade.get(Number(o.grade)) || []), o]));
   const gradeOrder = [...MOCK_GRADES, ...[...byGrade.keys()].filter((g) => !MOCK_GRADES.includes(g)).sort((a, b) => a - b)];
@@ -213,7 +219,19 @@ export default function OutlineManagement() {
             </button>
           ))}
         </div>
-        <button className="btn btn-primary" onClick={openCreate}><Plus size={16} /> Thêm đề cương{typeof gradeFilter === 'number' ? ` lớp ${gradeFilter}` : ''}</button>
+        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
+          {years.length > 0 && (
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.85rem', color: '#666' }}>
+              <span>Năm học:</span>
+              <select className="input" style={{ width: 'auto', padding: '0.35rem 0.65rem', fontSize: '0.85rem' }} value={yearFilter} onChange={(e) => setYearFilter(e.target.value)}>
+                <option value="all">Tất cả năm học</option>
+                {years.map((y) => <option key={y} value={y}>{y}</option>)}
+                {hasBlankYear && <option value="">Chưa ghi năm học</option>}
+              </select>
+            </label>
+          )}
+          <button className="btn btn-primary" onClick={openCreate}><Plus size={16} /> Thêm đề cương{typeof gradeFilter === 'number' ? ` lớp ${gradeFilter}` : ''}</button>
+        </div>
       </div>
 
       {outlines === null ? <div style={{ color: '#999' }}>Đang tải…</div> : visible.length === 0 ? (
@@ -228,8 +246,9 @@ export default function OutlineManagement() {
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(300px, 100%), 1fr))', gap: 14 }}>
             {items.map((o) => (
               <div key={o.id} className="card" style={{ padding: '1rem 1.1rem', opacity: o.active ? 1 : 0.6, display: 'flex', flexDirection: 'column', gap: 6 }}>
-                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flexWrap: 'wrap' }}>
                   <div style={{ flex: 1, minWidth: 0, fontWeight: 800, fontSize: '1rem', color: '#1A1A2E' }}>{o.title}</div>
+                  {o.school_year && <span className="badge badge-gray">{o.school_year}</span>}
                   {sectionName(o.section_id) && <span className="badge badge-blue">{sectionName(o.section_id)}</span>}
                   {!o.active && <span className="badge badge-gray">Đang ẩn</span>}
                 </div>
@@ -273,7 +292,7 @@ export default function OutlineManagement() {
           <label className="label">Tiêu đề *</label>
           <input className="input" placeholder="vd: Đề cương ôn tập Giữa kì I — Toán 9" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
         </div>
-        <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'repeat(3, minmax(0, 1fr))', gap: 12 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'repeat(4, minmax(0, 1fr))', gap: 12 }}>
           <div className="form-group">
             <label className="label">Lớp *</label>
             <select className="input" value={form.grade} onChange={(e) => setForm({ ...form, grade: e.target.value, section_id: '' })}>
@@ -286,6 +305,13 @@ export default function OutlineManagement() {
             <select className="input" value={form.section_id} onChange={(e) => setForm({ ...form, section_id: e.target.value })} disabled={!form.grade}>
               <option value="">Không phân mục</option>
               {gradeSections.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+            </select>
+          </div>
+          <div className="form-group">
+            <label className="label">Năm học</label>
+            <select className="input" value={form.school_year} onChange={(e) => setForm({ ...form, school_year: e.target.value })}>
+              <option value="">— Không ghi —</option>
+              {schoolYearOptions([editing?.school_year, form.school_year]).map((y) => <option key={y} value={y}>{y}</option>)}
             </select>
           </div>
           <div className="form-group">

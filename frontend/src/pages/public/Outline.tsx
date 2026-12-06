@@ -7,6 +7,7 @@ import useIsMobile from '../../lib/useIsMobile';
 import VideoPlayer from '../../components/VideoPlayer';
 import { PAGE_MAX } from '../../lib/layout';
 import { MOCK_GRADES as GRADES } from '../../lib/mockInfoFields';
+import { yearsIn } from '../../lib/schoolYear';
 import { BookMarked, PlayCircle, FileText, ExternalLink, ArrowLeft, ChevronRight, Video, FileCheck, Download, Minus, Plus, type LucideIcon } from 'lucide-react';
 
 // Đề cương ôn tập — khách vãng lai (không cần đăng nhập) và học sinh đều xem được:
@@ -16,7 +17,7 @@ import { BookMarked, PlayCircle, FileText, ExternalLink, ArrowLeft, ChevronRight
 
 export type OutlineVideoData = { url: string; is_file: boolean } | null;
 export type OutlineData = {
-  id: number; grade: number; section_id: number | null; title: string; content: string; updated_at?: string;
+  id: number; grade: number; section_id: number | null; school_year?: string | null; title: string; content: string; updated_at?: string;
   lecture_video: OutlineVideoData; solution_video: OutlineVideoData;
   outline_files: { url: string; name: string }[]; answer_files: { url: string; name: string }[]; answer_url: string | null;
 };
@@ -84,6 +85,7 @@ export function OutlineBrowser({ basePath }: { basePath: string }) {
   const [params, setParams] = useSearchParams();
   const [all, setAll] = useState<OutlineData[] | null>(null);
   const [sections, setSections] = useState<OutlineSection[]>([]);
+  const [yearFilter, setYearFilter] = useState<string>('all');
   const [grade, setGrade] = useState<number | null>(() => {
     const q = params.get('lop');
     if (isGrade(q)) return Number(q);
@@ -102,7 +104,12 @@ export function OutlineBrowser({ basePath }: { basePath: string }) {
     setParams(params, { replace: true });
   };
 
-  const ofGrade = (g: number) => (all || []).filter((o) => Number(o.grade) === g);
+  // Lọc theo năm học trước khi chia lớp/đề mục để số đếm trên chip khớp năm học đang chọn
+  const years = yearsIn(all || []);
+  const hasBlankYear = (all || []).some((o) => !o.school_year);
+  const filteredAll = (all || []).filter((o) => (yearFilter === 'all' ? true : yearFilter === '' ? !o.school_year : o.school_year === yearFilter));
+
+  const ofGrade = (g: number) => filteredAll.filter((o) => Number(o.grade) === g);
   const list = grade ? ofGrade(grade) : [];
   // Chia theo đề mục đúng thứ tự admin xếp; đề cương chưa phân mục → "Đề cương khác"
   const groups: { key: string; title: string | null; list: OutlineData[] }[] = [];
@@ -117,6 +124,18 @@ export function OutlineBrowser({ basePath }: { basePath: string }) {
 
   return (
     <>
+      {years.length > 0 && (
+        <div style={{ marginBottom: 12 }}>
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.85rem', color: '#666' }}>
+            <span>Năm học:</span>
+            <select className="input" style={{ width: 'auto', padding: '0.35rem 0.65rem', fontSize: '0.85rem' }} value={yearFilter} onChange={(e) => setYearFilter(e.target.value)}>
+              <option value="all">Tất cả năm học</option>
+              {years.map((y) => <option key={y} value={y}>{y}</option>)}
+              {hasBlankYear && <option value="">Chưa ghi năm học</option>}
+            </select>
+          </label>
+        </div>
+      )}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 18 }}>
         {GRADES.map((g) => {
           const on = grade === g;

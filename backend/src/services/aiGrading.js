@@ -2,6 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { parsePartsConfig, partEnabled, describeAnswerKey, describeStudentAnswers } = require('./homeworkParts');
 const { generateJson, generateJsonMulti, isQuotaError } = require('./geminiClient');
+const { withCacheBreak } = require('./claudeClient');
 const { preparePages, renderGradedPages } = require('./gradingPages');
 
 // ── Chọn model ───────────────────────────────────────────────────────────────────────
@@ -28,9 +29,19 @@ const allowed = (m) => !BANNED_MODELS.includes(m);
 const LITE_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite', 'gemini-flash-lite-latest', 'gemini-2.5-flash-lite', ...DEFAULT_GRADING_MODELS];
 
 const envList = (name) => String(process.env[name] || '').split(',').map((s) => s.trim()).filter(Boolean);
+// ── Claude: ƯU TIÊN CUỐI, chỉ có mặt khi kho key có key Claude ("sk-ant-..."). geminiClient.generateJson chỉ gọi
+// Claude khi mọi key Gemini đã hết lượt (quá 90 giây) / mọi model Gemini quá tải lâu → không tốn credit khi Gemini còn chấm được.
+// Mặc định claude-opus-5-5 (chính xác nhất trong tầm giá); ghi đè CLAUDE_GRADING_MODELS="m1,m2", tắt hẳn: CLAUDE_GRADING_MODELS=off.
+const DEFAULT_CLAUDE_MODELS = ['claude-opus-5-5'];
+function claudeModels() {
+  if (/^(off|0|none)$/i.test(String(process.env.CLAUDE_GRADING_MODELS || '').trim())) return [];
+  try { if (!require('./aiKeys').hasProvider('claude')) return []; } catch { return []; }
+  const env = envList('CLAUDE_GRADING_MODELS').filter((m) => /^claude-/.test(m));
+  return env.length ? env : DEFAULT_CLAUDE_MODELS;
+}
 function strongModels() {
   const env = envList('GEMINI_GRADING_MODELS').filter(allowed);
-  return env.length ? env : DEFAULT_GRADING_MODELS;
+  return [...(env.length ? env : DEFAULT_GRADING_MODELS), ...claudeModels()];
 }
 function fallbackModels() {
   const strong = strongModels();
@@ -42,12 +53,14 @@ function fallbackModels() {
 // Chỉ khi hết cả tầng mạnh mới hoãn bài rồi mới dùng tầng dự phòng. Ghi đè: GEMINI_PRECISE_MODELS.
 function preciseModels() {
   const env = envList('GEMINI_PRECISE_MODELS').filter(allowed);
-  return env.length ? env : strongModels();
+  return env.length ? [...env, ...claudeModels()] : strongModels();
 }
 // Toàn bộ thứ tự dùng khi chấm: tầng mạnh trước, tầng dự phòng sau
 function gradingModels() {
   return [...strongModels(), ...fallbackModels()];
 }
+// Việc nhẹ (đọc đáp án, tóm tắt chủ đề): Lite Gemini trước; hết hẳn mới tới Claude (1 lượt/đề, effort thấp → vài xu)
+const liteModels = () => [...LITE_MODELS, ...claudeModels()];
 
 function fileToBase64(filePath) {
   return fs.readFileSync(filePath).toString('base64');
@@ -106,13 +119,26 @@ const ITEM_SCHEMA = {
 const GRADE_SCHEMA = {
   type: 'OBJECT',
   properties: {
-    page_order: { type: 'ARRAY', items: { type: 'INTEGER' }, description: 'Thứ tự đọc ĐÚNG của các trang (hoán vị của 1..N)' },
+    page_order: { type: 'ARRAY', items: { type: 'INTEGER' }, description: 'Thứ tự đọc ĐÚNG của các trang (hoán vị của 1..N): phần tử đầu là trang chứa câu/bài ĐẦU TIÊN của đề' },
+    page_rotation: {
+      type: 'ARRAY',
+      description: 'Hướng của TỪNG trang ảnh (đủ 1..N): số độ phải xoay ảnh THEO CHIỀU KIM ĐỒNG HỒ để chữ đứng thẳng',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          page: { type: 'INTEGER' },
+          rotate: { type: 'INTEGER', enum: [0, 90, 180, 270], description: '0 chữ đã thẳng; 90 đầu dòng chữ đang quay về bên TRÁI ảnh; 180 chữ lộn ngược; 270 đầu dòng chữ đang quay về bên PHẢI ảnh' },
+        },
+        required: ['page', 'rotate'],
+        propertyOrdering: ['page', 'rotate'],
+      },
+    },
     rubric_total: { type: 'NUMBER', description: 'Tổng điểm GỐC theo biểu điểm của tất cả các ý trong phạm vi chấm' },
     items: { type: 'ARRAY', items: ITEM_SCHEMA },
     feedback: { type: 'STRING' },
   },
-  required: ['page_order', 'rubric_total', 'items', 'feedback'],
-  propertyOrdering: ['page_order', 'rubric_total', 'items', 'feedback'],
+  required: ['page_rotation', 'page_order', 'rubric_total', 'items', 'feedback'],
+  propertyOrdering: ['page_rotation', 'page_order', 'rubric_total', 'items', 'feedback'],
 };
 
 const REVIEW_SCHEMA = {
@@ -133,13 +159,14 @@ const REVIEW_SCHEMA = {
         propertyOrdering: ['question', 'run1_points', 'run2_points', 'analysis', 'final_points'],
       },
     },
+    page_rotation: GRADE_SCHEMA.properties.page_rotation,
     page_order: GRADE_SCHEMA.properties.page_order,
     rubric_total: GRADE_SCHEMA.properties.rubric_total,
     items: GRADE_SCHEMA.properties.items,
     feedback: { type: 'STRING' },
   },
-  required: ['comparison', 'page_order', 'rubric_total', 'items', 'feedback'],
-  propertyOrdering: ['comparison', 'page_order', 'rubric_total', 'items', 'feedback'],
+  required: ['comparison', 'page_rotation', 'page_order', 'rubric_total', 'items', 'feedback'],
+  propertyOrdering: ['comparison', 'page_rotation', 'page_order', 'rubric_total', 'items', 'feedback'],
 };
 
 // Lý do ngắn (≤ 70 ký tự) để ghi cạnh chỗ khoanh: ưu tiên câu nói về chỗ sai/thiếu
@@ -209,12 +236,37 @@ function normalizeResult(raw, maxScore, pageCount) {
   score = round2(Math.round(score / step + 1e-9) * step);
   score = Math.max(0, Math.min(maxScore, score));
 
-  // Thứ tự trang: phải là hoán vị của 1..N, thiếu trang nào thì nối vào cuối
+  // Thứ tự trang: phải là hoán vị của 1..N, thiếu trang nào thì nối vào cuối.
+  // AI không trả page_order → suy từ các ý (items liệt kê theo thứ tự đề: trang chứa ý đầu tiên đứng trước).
   let order = (Array.isArray(raw && raw.page_order) ? raw.page_order : []).map(Number).filter((p) => validPage(p));
   order = [...new Set(order)];
+  const orderGiven = order.length > 0;
+  if (!orderGiven) items.forEach((it) => { if (it.page && !order.includes(it.page)) order.push(it.page); });
+  if (!orderGiven && order.length) {
+    // trang không có ý nào (trang nháp, trang tiếp nối) → đứng ngay sau trang nộp liền trước nó
+    for (let i = 1; i <= pageCount; i++) {
+      if (order.includes(i)) continue;
+      const prev = order.indexOf(i - 1);
+      order.splice(prev >= 0 ? prev + 1 : order.length, 0, i);
+    }
+  }
   for (let i = 1; i <= pageCount; i++) if (!order.includes(i)) order.push(i);
 
-  return { score, sumMax, sumPts, rubricTotal, items, page_order: order, feedback: String((raw && raw.feedback) || '').slice(0, 1500) };
+  // Hướng từng trang (số độ xoay theo chiều kim đồng hồ để chữ đứng thẳng): mảng N phần tử theo chỉ số trang gốc.
+  // Nhận cả dạng [{ page, rotate }] (AI trả) lẫn [0, 90, ...] (đã chuẩn hóa từ lần trước).
+  const rotation = Array.from({ length: pageCount }, () => 0);
+  const rawRot = Array.isArray(raw && raw.page_rotation) ? raw.page_rotation : [];
+  rawRot.forEach((r, i) => {
+    const page = r && typeof r === 'object' ? Number(r.page) : i + 1;
+    const deg = ((Math.round(Number(r && typeof r === 'object' ? r.rotate : r) / 90) * 90) % 360 + 360) % 360;
+    if (validPage(page) && Number.isFinite(deg)) rotation[page - 1] = deg;
+  });
+
+  return {
+    score, sumMax, sumPts, rubricTotal, items, page_order: order, page_order_given: orderGiven,
+    page_rotation: rotation, page_rotation_given: rawRot.length > 0,
+    feedback: String((raw && raw.feedback) || '').slice(0, 1500),
+  };
 }
 
 // items → grading_details lưu DB (giữ các trường cũ question/status/comment để giao diện + nhận xét
@@ -367,14 +419,17 @@ CÁCH CHẤM BẮT BUỘC (để không cho điểm sai):
 3. So với đáp án từng bước, ghi reason: đúng ở đâu, SAI Ở BƯỚC NÀO, sai thế nào (vd "dòng 3 tính 15/24 - 22/24 = 7/24, sai dấu, đúng là -7/24"), thiếu gì, vì sao trừ điểm. Rồi mới cho points (0..max_points).
 4. Với mỗi chỗ sai, ghi vào errors: trang, box_2d bao đúng chỗ viết sai (dòng/biểu thức sai), note ngắn. BẮT BUỘC: ý nào bị trừ điểm (points < max_points) mà học sinh CÓ làm thì phải có ÍT NHẤT 1 phần tử errors khoanh đúng chỗ sai/thiếu (thiếu bước/thiếu kết luận → khoanh chỗ lẽ ra phải viết, ngay sau dòng cuối của ý đó) — giáo viên đối chiếu nhận xét với dấu khoanh trên ảnh. Ghi error_types cho ý bị trừ điểm: TT tính toán sai; TB trình bày/lập luận chưa chặt chẽ, thiếu bước, thiếu điều kiện; DD đọc đề sai/sót yêu cầu; KT sai kiến thức/công thức/phương pháp; KL thiếu/sai kết luận, kí hiệu, đơn vị (có thể nhiều loại).
    short = nhãn ngắn theo đúng số câu/ý của đề, dạng "5a", "6b", "I.2", "TN3" (không thêm chữ "Câu").
-5. page và box_2d của ý: vùng bài làm của ý đó. box_2d = [ymin, xmin, ymax, xmax] thang 0–1000 theo chiều cao/chiều rộng của CHÍNH trang đó.
-6. page_order: các trang có thể bị chụp/ghép LỘN THỨ TỰ — xác định thứ tự đọc đúng dựa vào số bài/số câu và mạch lời giải.
+5. page và box_2d của ý: vùng bài làm của ý đó. box_2d = [ymin, xmin, ymax, xmax] thang 0–1000 theo chiều cao/chiều rộng của CHÍNH ẢNH ĐÃ NHẬN (ảnh gốc, CHƯA xoay — kể cả khi ảnh đang nằm ngang/lộn ngược; hệ thống tự đổi tọa độ khi xoay).
+6. page_rotation: ảnh có thể bị chụp NẰM NGANG hoặc LỘN NGƯỢC. Với TỪNG trang, cho biết phải xoay ảnh bao nhiêu độ THEO CHIỀU KIM ĐỒNG HỒ để chữ đứng thẳng: 0 = đã thẳng; 90 = đầu dòng chữ (phía trên của chữ) đang quay về bên TRÁI ảnh; 180 = chữ lộn ngược; 270 = đầu dòng chữ đang quay về bên PHẢI ảnh. Liệt kê đủ mọi trang.
+7. page_order: học sinh hay chụp/ghép LỘN THỨ TỰ trang — KHÔNG mặc định theo thứ tự nhãn TRANG. Xác định thứ tự đọc đúng dựa vào số bài/số câu (Bài 1 trước Bài 2, ý a trước ý b), lời giải viết tiếp từ trang trước sang, số trang học sinh tự ghi nếu có. Phần tử đầu là trang chứa câu đầu tiên của đề.
 
-CÁCH ĐỌC ẢNH: chữ viết tay có thể xấu, mờ, nghiêng, tẩy xóa — đọc thật kỹ từng dòng, dùng ngữ cảnh toán học để nhận đúng số, dấu, phân số, lũy thừa. Phần bị gạch xóa không tính. Bỏ qua mọi dấu chấm/điểm bằng mực đỏ của người khác nếu có trên ảnh — tự chấm độc lập. Không ưu ái, không "du di" khi không chắc: nghi ngờ thì đọc lại kỹ trước khi kết luận.
+CÁCH ĐỌC ẢNH: ảnh có thể nằm ngang/lộn ngược — tự xoay khi đọc; chữ viết tay có thể xấu, mờ, nghiêng, tẩy xóa — đọc thật kỹ từng dòng, dùng ngữ cảnh toán học để nhận đúng số, dấu, phân số, lũy thừa. Phần bị gạch xóa không tính. Bỏ qua mọi dấu chấm/điểm bằng mực đỏ của người khác nếu có trên ảnh — tự chấm độc lập. Không ưu ái, không "du di" khi không chắc: nghi ngờ thì đọc lại kỹ trước khi kết luận.
 ${hasAnswerFile ? '\nTài liệu đính kèm ngay sau đây là FILE ĐÁP ÁN / HƯỚNG DẪN CHẤM chính thức (lấy đáp án và biểu điểm từng ý ở đây).' : ''}`;
 
   const baseParts = [{ text: intro }];
   if (hasAnswerFile) baseParts.push({ text: 'FILE ĐÁP ÁN / HƯỚNG DẪN CHẤM:' }, buildInlinePart(answerFilePath));
+  // Điểm cache cho Claude (Gemini bỏ qua): phần đầu (luật + đáp án) dùng chung cho MỌI nhóm của đề này
+  withCacheBreak(baseParts[baseParts.length - 1]);
 
   // Bài làm 1 học sinh. Nhóm nhiều em: mỗi em có tiêu đề "HỌC SINH Sk" và nhãn trang "Sk – TRANG j" riêng.
   const studentParts = (s) => {
@@ -394,7 +449,12 @@ ${hasAnswerFile ? '\nTài liệu đính kèm ngay sau đây là FILE ĐÁP ÁN /
     });
     return parts;
   };
-  const partsFor = (subset) => [...baseParts, ...subset.flatMap(studentParts)];
+  // Điểm cache thứ 2 ở cuối bài làm: lần chấm 2 và lượt đối chiếu dùng lại ảnh bài làm đã cache (Claude, ~0,1× giá)
+  const partsFor = (subset) => {
+    const arr = [...baseParts, ...subset.flatMap(studentParts)];
+    arr[arr.length - 1] = withCacheBreak({ ...arr[arr.length - 1] });
+    return arr;
+  };
   const groupNote = (subset) => (multi
     ? `\nLƯỢT NÀY CÓ ${subset.length} HỌC SINH (${subset.map((s) => `S${s.idx}`).join(', ')}) LÀM CÙNG ĐỀ: chấm RIÊNG TỪNG HỌC SINH theo đúng CÁCH CHẤM BẮT BUỘC, tuyệt đối không lẫn bài làm của em này sang em khác. Trả về mảng students, mỗi phần tử có student = số thứ tự học sinh (S2 → 2); page/page_order/errors.page là số TRANG trong bài của CHÍNH học sinh đó (nhãn "S2 – TRANG 3" → page 3).`
     : '');
@@ -522,7 +582,9 @@ Trả về JSON theo schema.`,
           return !a ? b : !b ? a : (a.points <= b.points ? a : b);
         });
         p.final = normalizeResult({
-          page_order: rvw.page_order.length ? rvw.page_order : p.r1.page_order,
+          // normalizeResult luôn điền đủ page_order → phải xem AI có THẬT SỰ trả không, nếu không thì giữ của lần 1
+          page_order: rvw.page_order_given ? rvw.page_order : p.r1.page_order,
+          page_rotation: rvw.page_rotation_given ? rvw.page_rotation : p.r1.page_rotation,
           rubric_total: rvw.rubricTotal || p.r1.rubricTotal,
           items: merged,
           feedback: rvw.feedback || p.r1.feedback,
@@ -611,6 +673,7 @@ Trả về JSON theo schema.`,
         review,
         items: final.items.map((it) => ({ short: it.short, status: it.status, points: it.points, max_points: it.max_points, page: it.page, box_2d: it.box_2d, errors: it.errors })),
         page_order: final.page_order,
+        page_rotation: final.page_rotation,
       },
       raw: { run1: r1, run2: r2, final },
     };
@@ -660,7 +723,7 @@ Yêu cầu BẮT BUỘC:
 - Trả lời ngắn: ghi đúng đáp án (số/biểu thức) như trong file.
 - Câu nào THỰC SỰ không tìm thấy đáp án thì để null tại vị trí đó (đừng đoán bừa).`;
 
-  const r = await generateJson(LITE_MODELS, [{ text: prompt }, buildInlinePart(answerFilePath)], { thinkingLevel: 'low', temperature: 0.1, maxOutputTokens: 4096 });
+  const r = await generateJson(liteModels(), [{ text: prompt }, buildInlinePart(answerFilePath)], { thinkingLevel: 'low', temperature: 0.1, maxOutputTokens: 4096 });
   const out = normalizeExtractedKey(r.json, cfg);
   const cnt = (a) => (Array.isArray(a) ? a.filter((x) => x != null).length : 0);
   console.log(`[aiGrading] Trích đáp án từ file (${r.model}): TN=${cnt(out.multiple_choice)} ĐS=${cnt(out.true_false)} TLN=${cnt(out.short_answer)}`);
@@ -676,7 +739,7 @@ NHIỆM VỤ: đọc khái quát toàn bộ tài liệu và cho biết chủ đ�
 
 Chỉ trả về JSON THUẦN (không kèm giải thích, không markdown): {"overview": "<câu mô tả>"}`;
 
-  const r = await generateJson(LITE_MODELS, [{ text: prompt }, buildInlinePart(answerFilePath)], { thinkingLevel: 'low', temperature: 0.1, maxOutputTokens: 1024 });
+  const r = await generateJson(liteModels(), [{ text: prompt }, buildInlinePart(answerFilePath)], { thinkingLevel: 'low', temperature: 0.1, maxOutputTokens: 1024 });
   const overview = String((r.json && r.json.overview) || '').trim().slice(0, 150);
   console.log(`[aiGrading] Đã tạo quy chuẩn nhận xét (${r.model}): "${overview}"`);
   return overview ? { overview } : null;

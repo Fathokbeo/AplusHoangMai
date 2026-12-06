@@ -9,6 +9,7 @@ import HsaEditor from '../../components/HsaEditor';
 import { toast } from '../../components/Toast';
 import useIsMobile from '../../lib/useIsMobile';
 import { matchesNameSearch } from '../../lib/vietnameseName';
+import { currentSchoolYear, schoolYearOptions, yearsIn } from '../../lib/schoolYear';
 import {
   emptyPartsConfig, normalizePartsConfig, computeMaxScore, anyPartEnabled, emptyHsaConfig, parseHsaConfig, hsaMaxScore,
   PART_LABELS, PART_ORDER, type PartsConfig, type HsaConfig, type ExamType,
@@ -203,7 +204,7 @@ function AttemptsTab({ exams }: { exams: any[] }) {
 // ── Đề thi ───────────────────────────────────────────────────────────────────
 const emptyForm = {
   title: '', description: '', grade: '', max_score: '10', grading_note: '', exam_type: 'thpt' as ExamType, time_limit_minutes: '', display_order: '0', active: true,
-  track: '', section_id: '', solution_video_url: '',
+  track: '', section_id: '', solution_video_url: '', school_year: '',
 };
 // Nhóm đề: lớp 6–12 (chia tiếp theo đề mục Giữa kì I, Cuối kì I…), TSA, HSA, "Mọi khối"
 const TRACK_LABEL: Record<string, string> = { tsa: 'TSA', hsa: 'HSA' };
@@ -223,6 +224,7 @@ function ExamsTab({ exams, reload }: { exams: any[]; reload: () => void }) {
   const [saving, setSaving] = useState(false);
   // Lọc: 'all' = xem tất cả (chia mục theo lớp / TSA / HSA), '6'…'12', 'tsa', 'hsa', 'none' (mọi khối)
   const [filter, setFilter] = useState<string>('all');
+  const [yearFilter, setYearFilter] = useState<string>('all');
   // Đề mục trong từng lớp (Giữa kì I, Cuối kì I…)
   const [sections, setSections] = useState<any[]>([]);
   const loadSections = () => api.get('/admin/mock-exams/sections').then((r) => setSections(r.data)).catch(() => {});
@@ -236,7 +238,7 @@ function ExamsTab({ exams, reload }: { exams: any[]; reload: () => void }) {
     const track = filter === 'tsa' || filter === 'hsa' ? filter : '';
     const grade = /^\d+$/.test(filter) ? filter : '';
     setEditing(null);
-    setForm({ ...emptyForm, track, grade, section_id: preset.section_id ? String(preset.section_id) : '', exam_type: track === 'hsa' ? 'hsa' : 'thpt' });
+    setForm({ ...emptyForm, track, grade, section_id: preset.section_id ? String(preset.section_id) : '', exam_type: track === 'hsa' ? 'hsa' : 'thpt', school_year: currentSchoolYear() });
     setParts(emptyPartsConfig()); setHsa(emptyHsaConfig()); setFiles({}); setModal(true);
   };
   const openEdit = (e: any) => {
@@ -246,6 +248,7 @@ function ExamsTab({ exams, reload }: { exams: any[]; reload: () => void }) {
       exam_type: e.exam_type === 'hsa' ? 'hsa' : 'thpt', time_limit_minutes: e.time_limit_minutes ? String(e.time_limit_minutes) : '',
       display_order: String(e.display_order ?? 0), active: !!e.active,
       track: e.track || '', section_id: e.section_id ? String(e.section_id) : '', solution_video_url: e.solution_video_url || '',
+      school_year: e.school_year || '',
     });
     setParts(normalizePartsConfig(e.parts_config));
     setHsa(parseHsaConfig(e.hsa_config) || emptyHsaConfig());
@@ -320,11 +323,16 @@ function ExamsTab({ exams, reload }: { exams: any[]; reload: () => void }) {
     return on.length ? on.map((k) => PART_LABELS[k]).join(' · ') : 'Chưa chọn phần';
   };
 
+  // Lọc theo năm học trước khi chia lớp/đề mục để số đếm trên chip khớp năm học đang chọn
+  const years = yearsIn(exams);
+  const hasBlankYear = exams.some((e) => !e.school_year);
+  const filteredExams = exams.filter((e) => (yearFilter === 'all' ? true : yearFilter === '' ? !e.school_year : e.school_year === yearFilter));
+
   const byCat = new Map<string, any[]>();
-  exams.forEach((e) => { const c = catOf(e); byCat.set(c, [...(byCat.get(c) || []), e]); });
+  filteredExams.forEach((e) => { const c = catOf(e); byCat.set(c, [...(byCat.get(c) || []), e]); });
   const cats = [...CAT_ORDER, ...[...byCat.keys()].filter((c) => !CAT_ORDER.includes(c))];
   const chips: [string, string, number][] = [
-    ['all', 'Tất cả', exams.length],
+    ['all', 'Tất cả', filteredExams.length],
     ...cats.filter((c) => c !== 'none' || byCat.has('none')).map((c): [string, string, number] => [c, catLabel(c), (byCat.get(c) || []).length]),
   ];
   const isGradeView = /^\d+$/.test(filter);
@@ -332,8 +340,9 @@ function ExamsTab({ exams, reload }: { exams: any[]; reload: () => void }) {
 
   const examCard = (e: any) => (
     <div key={e.id} className="card" style={{ padding: '1rem 1.1rem', opacity: e.active ? 1 : 0.6, display: 'flex', flexDirection: 'column', gap: 6 }}>
-      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8 }}>
+      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flexWrap: 'wrap' }}>
         <div style={{ flex: 1, minWidth: 0, fontWeight: 800, fontSize: '1rem', color: '#1A1A2E' }}>{e.title}</div>
+        {e.school_year && <span className="badge badge-gray">{e.school_year}</span>}
         <span className="badge badge-blue">{catLabel(catOf(e))}</span>
         {!isGradeView && e.section_id && sectionName(e.section_id) && <span className="badge badge-purple">{sectionName(e.section_id)}</span>}
         {!e.active && <span className="badge badge-gray">Đang ẩn</span>}
@@ -400,7 +409,17 @@ function ExamsTab({ exams, reload }: { exams: any[]; reload: () => void }) {
 
   return (
     <div>
-      <div style={{ display: 'flex', justifyContent: 'flex-end', marginBottom: 14 }}>
+      <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center', justifyContent: 'space-between', marginBottom: 14 }}>
+        {years.length > 0 ? (
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.85rem', color: '#666' }}>
+            <span>Năm học:</span>
+            <select className="input" style={{ width: 'auto', padding: '0.35rem 0.65rem', fontSize: '0.85rem' }} value={yearFilter} onChange={(e) => setYearFilter(e.target.value)}>
+              <option value="all">Tất cả năm học</option>
+              {years.map((y) => <option key={y} value={y}>{y}</option>)}
+              {hasBlankYear && <option value="">Chưa ghi năm học</option>}
+            </select>
+          </label>
+        ) : <span />}
         <button className="btn btn-primary" onClick={() => openCreate()}><Plus size={16} /> Thêm đề thi thử{filter !== 'all' && filter !== 'none' ? ` ${catLabel(filter).replace('Lớp', 'lớp')}` : ''}</button>
       </div>
       <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 16 }}>
@@ -415,7 +434,7 @@ function ExamsTab({ exams, reload }: { exams: any[]; reload: () => void }) {
         <div className="card" style={{ textAlign: 'center', color: '#999', padding: '2.5rem' }}>Chưa có đề thi thử nào. Bấm “Thêm đề thi thử” để tạo.</div>
       ) : visible.length === 0 ? (
         <div className="card" style={{ textAlign: 'center', color: '#999', padding: '2rem' }}>
-          Chưa có đề {catLabel(filter)} nào. Bấm “Thêm đề thi thử” để tạo.
+          {filter === 'all' ? 'Không có đề thi thử nào khớp năm học đang chọn.' : `Chưa có đề ${catLabel(filter)} nào. Bấm “Thêm đề thi thử” để tạo.`}
         </div>
       ) : visible.map((c) => (
         <section key={c} style={{ marginBottom: 22 }}>
@@ -462,9 +481,18 @@ function ExamsTab({ exams, reload }: { exams: any[]; reload: () => void }) {
               : 'Khách chọn lớp → thấy đề của lớp đó, chia theo đề mục (Giữa kì I, Cuối kì I…); đề “Mọi khối lớp” hiện ở mọi lớp.'}
           </div>
         </div>
-        <div className="form-group">
-          <label className="label">Link video chữa đề (YouTube) — khách xem được sau khi nộp bài</label>
-          <input className="input" placeholder="https://youtube.com/watch?v=..." value={form.solution_video_url} onChange={(e) => setForm({ ...form, solution_video_url: e.target.value })} />
+        <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : 'minmax(0, 1fr) minmax(0, 2fr)', gap: 12 }}>
+          <div className="form-group">
+            <label className="label">Năm học</label>
+            <select className="input" value={form.school_year} onChange={(e) => setForm({ ...form, school_year: e.target.value })}>
+              <option value="">— Không ghi —</option>
+              {schoolYearOptions([editing?.school_year, form.school_year]).map((y) => <option key={y} value={y}>{y}</option>)}
+            </select>
+          </div>
+          <div className="form-group">
+            <label className="label">Link video chữa đề (YouTube) — khách xem được sau khi nộp bài</label>
+            <input className="input" placeholder="https://youtube.com/watch?v=..." value={form.solution_video_url} onChange={(e) => setForm({ ...form, solution_video_url: e.target.value })} />
+          </div>
         </div>
         <div className="form-group">
           <label className="label">Mô tả (hiện cho khách)</label>

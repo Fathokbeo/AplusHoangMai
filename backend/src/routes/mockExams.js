@@ -56,11 +56,19 @@ function parseSection(db, sectionId, grade, track) {
   return db.prepare('SELECT id FROM mock_sections WHERE id=? AND grade=?').get(id, grade) ? id : null;
 }
 
+// Năm học dạng "YYYY-(YYYY+1)" (vd "2026-2027"); rỗng → null; sai định dạng → 'invalid'
+function parseSchoolYear(v) {
+  const s = String(v ?? '').trim();
+  if (!s) return null;
+  const m = /^(\d{4})-(\d{4})$/.exec(s);
+  return m && Number(m[2]) === Number(m[1]) + 1 ? s : 'invalid';
+}
+
 // Đề gửi cho khách: KHÔNG có đáp án, không có file đáp án / ghi chú chấm / quy chuẩn nhận xét
 function publicExam(e) {
   return {
     id: e.id, title: e.title, description: e.description, max_score: e.max_score, grade: e.grade ?? null,
-    track: e.track || null, section_id: e.section_id || null,
+    track: e.track || null, section_id: e.section_id || null, school_year: e.school_year || null,
     exam_type: e.exam_type === 'hsa' ? 'hsa' : 'thpt', time_limit_minutes: e.time_limit_minutes,
     has_pdf: !!e.pdf_file,
     parts_config: e.exam_type === 'hsa' ? null : stripAnswers(e.parts_config),
@@ -284,20 +292,23 @@ const examFiles = uploadMockExam.fields([{ name: 'pdf_file', maxCount: 1 }, { na
 
 adminRouter.post('/', examFiles, (req, res) => {
   const b = req.body || {};
-  if (!String(b.title || '').trim()) return res.status(400).json({ message: 'Cần tiêu đề đề thi' });
-  const { examType, partsJson, hsaJson, maxScore } = examConfigFromBody(b);
   const pdf = req.files?.pdf_file?.[0];
   const ans = req.files?.answer_file?.[0];
+  const fail = (message) => { rmFile('mock', pdf?.filename); rmFile('mock', ans?.filename); return res.status(400).json({ message }); };
+  if (!String(b.title || '').trim()) return fail('Cần tiêu đề đề thi');
+  const schoolYear = parseSchoolYear(b.school_year);
+  if (schoolYear === 'invalid') return fail('Năm học không hợp lệ (vd 2026-2027)');
+  const { examType, partsJson, hsaJson, maxScore } = examConfigFromBody(b);
   const db = getDb();
   const track = parseTrack(b.track);
   const grade = track ? null : parseGrade(b.grade);
   const r = db.prepare(`
-    INSERT INTO mock_exams (title,description,pdf_file,pdf_name,answer_file,answer_name,max_score,grading_note,parts_config,exam_type,hsa_config,time_limit_minutes,display_order,active,created_by,grade,track,section_id,solution_video_url)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+    INSERT INTO mock_exams (title,description,pdf_file,pdf_name,answer_file,answer_name,max_score,grading_note,parts_config,exam_type,hsa_config,time_limit_minutes,display_order,active,created_by,grade,track,section_id,solution_video_url,school_year)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
   `).run(String(b.title).trim(), b.description || null, pdf?.filename || null, originalName(pdf), ans?.filename || null, originalName(ans),
     maxScore, b.grading_note || null, partsJson, examType, hsaJson, sanitizeTimeLimit(b.time_limit_minutes),
     parseInt(b.display_order) || 0, b.active === '0' || b.active === 'false' ? 0 : 1, req.user.id, grade,
-    track, parseSection(db, b.section_id, grade, track), parseVideoUrl(b.solution_video_url));
+    track, parseSection(db, b.section_id, grade, track), parseVideoUrl(b.solution_video_url), schoolYear);
   scheduleRubricGeneration(r.lastInsertRowid, ans?.filename || null, partsJson, { table: 'mock_exams', uploadDir: 'mock' });
   res.status(201).json({ id: r.lastInsertRowid });
 });
@@ -305,11 +316,19 @@ adminRouter.post('/', examFiles, (req, res) => {
 adminRouter.put('/:id', examFiles, (req, res) => {
   const db = getDb();
   const e = db.prepare('SELECT * FROM mock_exams WHERE id=?').get(req.params.id);
-  if (!e) return res.status(404).json({ message: 'Không tìm thấy đề thi' });
+  const pdf = req.files?.pdf_file?.[0];
+  const ans = req.files?.answer_file?.[0];
+  const drop = () => { rmFile('mock', pdf?.filename); rmFile('mock', ans?.filename); };
+  if (!e) { drop(); return res.status(404).json({ message: 'Không tìm thấy đề thi' }); }
   const b = req.body || {};
   const sets = []; const vals = [];
   const set = (col, v) => { sets.push(`${col}=?`); vals.push(v); };
-  if (b.title !== undefined) { if (!String(b.title).trim()) return res.status(400).json({ message: 'Cần tiêu đề đề thi' }); set('title', String(b.title).trim()); }
+  if (b.title !== undefined) { if (!String(b.title).trim()) { drop(); return res.status(400).json({ message: 'Cần tiêu đề đề thi' }); } set('title', String(b.title).trim()); }
+  if (b.school_year !== undefined) {
+    const sy = parseSchoolYear(b.school_year);
+    if (sy === 'invalid') { drop(); return res.status(400).json({ message: 'Năm học không hợp lệ (vd 2026-2027)' }); }
+    set('school_year', sy);
+  }
   if (b.description !== undefined) set('description', b.description || null);
   if (b.grading_note !== undefined) set('grading_note', b.grading_note || null);
   if (b.time_limit_minutes !== undefined) set('time_limit_minutes', sanitizeTimeLimit(b.time_limit_minutes));
@@ -328,8 +347,6 @@ adminRouter.put('/:id', examFiles, (req, res) => {
     partsJson = cfg.partsJson;
     set('exam_type', cfg.examType); set('parts_config', cfg.partsJson); set('hsa_config', cfg.hsaJson); set('max_score', cfg.maxScore);
   }
-  const pdf = req.files?.pdf_file?.[0];
-  const ans = req.files?.answer_file?.[0];
   if (pdf) { set('pdf_file', pdf.filename); set('pdf_name', originalName(pdf)); rmFile('mock', e.pdf_file); }
   if (ans) { set('answer_file', ans.filename); set('answer_name', originalName(ans)); rmFile('mock', e.answer_file); }
   if (sets.length) { vals.push(e.id); db.prepare(`UPDATE mock_exams SET ${sets.join(',')} WHERE id=?`).run(...vals); }

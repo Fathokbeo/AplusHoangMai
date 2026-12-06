@@ -16,6 +16,7 @@ import {
   PART_LABELS, PART_ORDER, type PartKey,
 } from '../../lib/homeworkParts';
 import { DEFAULT_INFO_FIELDS, MOCK_GRADES as GRADES, validateInfoValues, displayValue, type InfoField, type InfoValues } from '../../lib/mockInfoFields';
+import { yearsIn } from '../../lib/schoolYear';
 import { ClipboardCheck, Clock, FileText, ChevronRight, CheckCircle2, RotateCcw, ArrowLeft, Edit, Loader2, Image as ImageIcon, PlayCircle } from 'lucide-react';
 
 // Thi thử cho khách vãng lai (KHÔNG cần đăng nhập):
@@ -129,6 +130,7 @@ export function MockExamList() {
   const fields = useInfoFields();
   const [allExams, setAllExams] = useState<any[] | null>(null);
   const [sections, setSections] = useState<any[]>([]);
+  const [yearFilter, setYearFilter] = useState<string>('all');
   const [cat, setCat] = useState<string | null>(() => {
     const q = params.get('khoi');
     if (isCat(q)) return q;
@@ -195,8 +197,13 @@ export function MockExamList() {
     if (exam) navigate(`/thi-thu/${exam.id}`);
   };
 
+  // Lọc theo năm học trước khi chia lớp/đề mục để số đếm trên chip khớp năm học đang chọn
+  const years = yearsIn(allExams || []);
+  const hasBlankYear = (allExams || []).some((e) => !e.school_year);
+  const filteredAll = (allExams || []).filter((e) => (yearFilter === 'all' ? true : yearFilter === '' ? !e.school_year : e.school_year === yearFilter));
+
   // Đề của 1 nhóm: lớp → đề của lớp đó + đề "mọi khối"; TSA/HSA → đề loại đó
-  const examsOf = (c: string) => (allExams || []).filter((e) => (
+  const examsOf = (c: string) => filteredAll.filter((e) => (
     TRACKS.some((t) => t.key === c) ? e.track === c : !e.track && (e.grade == null || Number(e.grade) === Number(c))
   ));
   const exams = cat ? examsOf(cat) : [];
@@ -234,6 +241,20 @@ export function MockExamList() {
         <p style={{ color: '#888', margin: '4px 0 1.25rem', fontSize: '0.9rem' }}>
           Làm đề thi thử miễn phí ngay trên web, không cần tài khoản. Chọn khối lớp hoặc kỳ thi TSA / HSA để xem các đề; nộp bài xong hệ thống chấm, trả điểm kèm bài chấm, đáp án và video chữa (nếu có).
         </p>
+
+        {/* Lọc năm học (chỉ hiện khi có ít nhất 1 năm học) */}
+        {years.length > 0 && (
+          <div style={{ marginBottom: 12 }}>
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.85rem', color: '#666' }}>
+              <span>Năm học:</span>
+              <select className="input" style={{ width: 'auto', padding: '0.35rem 0.65rem', fontSize: '0.85rem' }} value={yearFilter} onChange={(e) => setYearFilter(e.target.value)}>
+                <option value="all">Tất cả năm học</option>
+                {years.map((y) => <option key={y} value={y}>{y}</option>)}
+                {hasBlankYear && <option value="">Chưa ghi năm học</option>}
+              </select>
+            </label>
+          </div>
+        )}
 
         {/* Chọn khối lớp / kỳ thi */}
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16, alignItems: 'center' }}>
