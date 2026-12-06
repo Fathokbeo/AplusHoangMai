@@ -2,16 +2,18 @@ import { useState, useEffect } from 'react';
 import api from '../../lib/api';
 import { toast } from '../../components/Toast';
 import { KeyRound, Plus, Trash2, Eye, EyeOff, ShieldCheck, RefreshCw, Bot } from 'lucide-react';
+import ClaudeCredit from './ClaudeCredit';
 
-// Trang "AI chấm bài": kho API key Gemini. Thêm nhiều key cùng lúc; hệ thống tự đổi key / đổi model mạnh
-// khi một key chạm giới hạn. Key luôn hiển thị dạng che — server không bao giờ trả key đầy đủ.
+// Trang "AI chấm bài": kho API key Gemini + Claude (key "sk-ant-..." tự nhận là Claude — ưu tiên cuối). Thêm nhiều
+// key cùng lúc; hệ thống tự đổi key / đổi model khi một key chạm giới hạn. Key luôn hiển thị dạng che.
 type ModelState = { model: string; until: number | null; reason: string | null };
 type KeyRow = {
-  id: number | null; source: 'db' | 'env'; label: string; masked: string; active: boolean; calls: number;
+  id: number | null; source: 'db' | 'env'; provider?: 'gemini' | 'claude'; label: string; masked: string; active: boolean; calls: number;
   last_ok?: number | null; bad?: { until: number; reason: string } | null; models: ModelState[];
   last_error?: { at: number; model: string | null; message: string } | null;
 };
 
+const isClaude = (m: string) => m.startsWith('claude-');
 const hhmm = (t: number) => new Date(t).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
 
 function keyStatus(k: KeyRow, strong: string[]) {
@@ -98,7 +100,10 @@ export default function AiKeys() {
   };
 
   const models = data?.models || [];
-  const strong = data?.strong || models;
+  const strongAll = data?.strong || models;
+  const strong = strongAll; // gồm cả model Claude (đứng cuối) — dùng để tính trạng thái key
+  const geminiStrong = strongAll.filter((m) => !isClaude(m));
+  const claudeList = strongAll.filter(isClaude);
   const fallback = data?.fallback || [];
   const keys = data?.keys || [];
   // Key còn ít nhất 1 model MẠNH dùng được
@@ -114,13 +119,23 @@ export default function AiKeys() {
       </div>
 
       <div className="card" style={{ padding: '1rem', marginBottom: 16, fontSize: '0.85rem', color: '#555', lineHeight: 1.6 }}>
-        Thêm được nhiều API key Gemini. Thứ tự dùng khi chấm: model mạnh nhất được thử với <strong>tất cả</strong> các key,
+        Thêm được nhiều API key Gemini và Claude. Thứ tự dùng khi chấm: model mạnh nhất được thử với <strong>tất cả</strong> các key,
         key nào hết lượt thì chuyển key khác; mọi key đều hết lượt model đó mới sang model mạnh tiếp theo.
         <strong> Dùng hết model mạnh của tất cả các key trước</strong>, sau đó mới tới model dự phòng.
         <div style={{ marginTop: 8, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
           <strong style={{ fontSize: '0.8rem' }}>Model mạnh (ưu tiên):</strong>
-          {strong.map((m, i) => <span key={m} className="badge badge-purple">{i + 1}. {m}</span>)}
+          {geminiStrong.map((m, i) => <span key={m} className="badge badge-purple">{i + 1}. {m}</span>)}
         </div>
+        <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+          <strong style={{ fontSize: '0.8rem' }}>Claude (ưu tiên cuối, trả phí):</strong>
+          {claudeList.length
+            ? claudeList.map((m) => <span key={m} className="badge badge-orange">{m}</span>)
+            : <span style={{ fontSize: '0.75rem', color: '#888' }}>chưa có key Claude</span>}
+          <span style={{ fontSize: '0.75rem', color: '#888' }}>
+            — chỉ gọi khi mọi key Gemini đã hết lượt / quá tải lâu. Đề + đáp án và ảnh bài làm được cache nên lần chấm 2 và lượt đối chiếu chỉ tốn khoảng 1/10 tiền phần đó.
+          </span>
+        </div>
+
         {fallback.length > 0 && (
           <div style={{ marginTop: 6, display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
             <strong style={{ fontSize: '0.8rem' }}>Dự phòng (yếu hơn một chút):</strong>
@@ -129,14 +144,16 @@ export default function AiKeys() {
           </div>
         )}
         <div style={{ marginTop: 8 }}>
-          Đang có <strong>{ready}</strong>/{keys.filter((k) => k.active).length} key còn lượt model mạnh.
+          Đang có <strong>{ready}</strong>/{keys.filter((k) => k.active).length} key còn lượt.
           Mỗi key free tier chỉ được khoảng 20 lượt/ngày cho mỗi model (1 bài cần 2–3 lượt) — key của project đã bật thanh toán thì không bị giới hạn này và chấm theo lô rẻ hơn 50%.
         </div>
       </div>
 
+      {keys.some((k) => k.provider === 'claude') && <ClaudeCredit />}
+
       <div className="card" style={{ padding: '1rem', marginBottom: 16 }}>
         <div style={{ fontWeight: 700, marginBottom: 8, display: 'flex', alignItems: 'center', gap: 6 }}><KeyRound size={16} /> Thêm key</div>
-        <textarea className="input" rows={4} placeholder={'Dán API key Gemini, mỗi key 1 dòng\n(lấy ở https://aistudio.google.com/apikey)'}
+        <textarea className="input" rows={4} placeholder={'Dán API key, mỗi key 1 dòng — key Gemini (https://aistudio.google.com/apikey)\nhoặc key Claude dạng sk-ant-... (https://console.anthropic.com/settings/keys)'}
           value={text} onChange={(e) => setText(e.target.value)} style={{ fontFamily: 'monospace', fontSize: '0.82rem' }} />
         <div style={{ display: 'flex', gap: 8, marginTop: 8, flexWrap: 'wrap' }}>
           <input className="input" style={{ flex: '1 1 220px' }} placeholder="Ghi chú (tuỳ chọn), vd: Tài khoản cô Hương" value={label} onChange={(e) => setLabel(e.target.value)} />
@@ -162,7 +179,10 @@ export default function AiKeys() {
               return (
                 <tr key={`${k.source}-${k.id ?? i}-${k.masked}`} style={{ opacity: k.active ? 1 : 0.55 }}>
                   <td>
-                    <code style={{ fontSize: '0.82rem' }}>{k.masked}</code>
+                    <code style={{ fontSize: '0.82rem' }}>{k.masked}</code>{' '}
+                    <span className={`badge ${k.provider === 'claude' ? 'badge-orange' : 'badge-purple'}`} style={{ fontSize: '0.68rem' }}>
+                      {k.provider === 'claude' ? 'Claude' : 'Gemini'}
+                    </span>
                     <div style={{ fontSize: '0.74rem', color: '#999' }}>
                       {k.label || (k.source === 'env' ? 'Biến môi trường (.env / Render)' : 'Không ghi chú')}
                     </div>

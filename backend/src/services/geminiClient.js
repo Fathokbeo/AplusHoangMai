@@ -31,6 +31,12 @@ function postJson(url, key, payload, timeoutMs) {
 }
 
 const keys = require('./aiKeys');
+const claude = require('./claudeClient');
+const geminiKeys = () => keys.allKeys().filter((k) => k.provider === 'gemini');
+
+// Tiền Claude đã tiêu + trần mỗi ngày (cài ở trang Admin → AI chấm bài): xem claudeBudget.js
+const budget = require('./claudeBudget');
+const claudeSpendToday = () => budget.today();
 
 // ── Chốt RAM: mỗi lượt gọi chấm giữ thân yêu cầu cả chục MB (ảnh base64). Nhiều nhóm chạy song song + thử lại
 // khi quá tải → V8 chưa kịp dọn rác, tiến trình phình ~3GB, VPS 4GB (không swap) giết server (05/12/2026).
@@ -124,7 +130,7 @@ function parseResponse(model, body) {
 
 // Gọi 1 lần với 1 key cụ thể.
 async function generateOnce(model, parts, opts = {}, key = null) {
-  const k = key || (keys.allKeys()[0] || {}).key;
+  const k = key || (geminiKeys()[0] || {}).key;
   if (!k) throw new Error('Chưa có API key Gemini nào (thêm ở trang Admin → AI chấm bài, hoặc GEMINI_API_KEY)');
   await memoryGate();
   let res;
@@ -156,11 +162,140 @@ const overloadedUntil = new Map();
 const OVERLOAD_COOLDOWN_MS = () => Math.max(10_000, Number(process.env.GEMINI_OVERLOAD_COOLDOWN_MS) || 120_000);
 const modelOverloaded = (model) => (overloadedUntil.get(model) || 0) > Date.now();
 
+// ── Điểm vào chung: Gemini trước (miễn phí / rẻ), Claude là ƯU TIÊN CUỐI ─────────────────────────────
+// models có thể lẫn cả "gemini-..." lẫn "claude-...". Chỉ khi Gemini không chấm được (mọi key hết lượt quá 90 giây,
+// hoặc mọi model quá tải quá lâu) mới gọi Claude — giới hạn/phút của Gemini hồi nhanh nên chờ ngắn rẻ hơn trả credit.
 async function generateJson(models, parts, opts = {}) {
+  const claudeModels = models.filter(claude.isClaudeModel);
+  const gModels = models.filter((m) => !claude.isClaudeModel(m));
+  const useGemini = gModels.length > 0 && keys.hasProvider('gemini');
+  const useClaude = claudeModels.length > 0 && keys.hasProvider('claude');
+  if (!useGemini && !useClaude) throw new Error('Chưa có API key AI nào (thêm key Gemini hoặc Claude ở trang Admin → AI chấm bài, hoặc GEMINI_API_KEY)');
+  let gErr = null;
+  if (useGemini) {
+    try {
+      return await generateGemini(gModels, parts, { ...opts, claudeBackup: useClaude });
+    } catch (err) {
+      // Lỗi do chính yêu cầu (vd 400 sai tham số) thì Claude cũng không cứu được → báo luôn
+      if (!useClaude || !(err.quota || err.overloaded || isRetryableModelError(err) || isKeyError(err))) throw err;
+      gErr = err;
+      console.warn(`[ai] Gemini không chấm được (${String(err.message).replace(/\s+/g, ' ').slice(0, 120)}) → dùng Claude (ưu tiên cuối)`);
+    }
+  }
+  try {
+    return await generateClaude(claudeModels, parts, opts);
+  } catch (cErr) {
+    if (gErr) {
+      // Cả hai đều hết lượt/quá tải → hẹn lại theo bên nào có lại sớm hơn
+      const ta = gErr.retryAt, tb = cErr.retryAt;
+      cErr.retryAt = ta && tb ? Math.min(ta, tb) : (ta || tb || null);
+      const temporary = (e) => e.quota || e.overloaded || isQuotaError(e);
+      cErr.quota = !!(gErr.quota && cErr.quota);
+      cErr.overloaded = !cErr.quota && temporary(gErr) && temporary(cErr);
+    }
+    throw cErr;
+  }
+}
+
+// Claude: lần lượt từng model Claude × từng key Claude. Cùng một đề (cùng phần đầu prompt) luôn bắt đầu từ CÙNG
+// một key → cache prompt (đề + đáp án) nằm ở tổ chức của key đó được dùng lại, đỡ ~90% tiền phần đầu.
+async function generateClaude(models, parts, opts = {}) {
+  const sp = claudeSpendToday();
+  if (sp.over) {
+    const e = new Error(`429 Claude đã tiêu ≈$${sp.usd.toFixed(2)} hôm nay, chạm trần $${sp.budget}/ngày → chờ 0h hoặc Gemini có lượt lại`);
+    e.quota = true;
+    e.retryAt = sp.resetAt;
+    throw e;
+  }
+  let lastErr;
+  const first = (parts.find((p) => p && typeof p.text === 'string') || {}).text || '';
+  const sticky = parseInt(require('crypto').createHash('sha1').update(first).digest('hex').slice(0, 8), 16);
+  const busyUntil = Date.now() + 10 * 60_000;
+  for (let round = 0; round < 3; round++) {
+    let skippedBusy = false;
+    for (const model of models) {
+      let list = keys.keysFor(model, { rotate: false });
+      if (list.length > 1) { const off = sticky % list.length; list = [...list.slice(off), ...list.slice(0, off)]; }
+      let modelBroken = false;
+      for (const key of list) {
+        if (!keys.usableNow(key, model)) continue;
+        if (keys.busy(key, model)) { skippedBusy = true; continue; }
+        let overloadTries = 0;
+        for (;;) {
+          const t0 = Date.now();
+          try {
+            keys.acquire(key, model);
+            let r;
+            try { r = await claude.generateClaude(model, parts, opts, key); } finally { keys.release(key, model); }
+            keys.markOk(key);
+            const u = r.usage || {};
+            budget.recordSpend(u);
+            // Luôn ghi log (kể cả không bật GRADING_DEBUG) để theo dõi tiền Claude đã tiêu
+            console.log(`[claude] ${r.model || model} [${keys.mask(key)}] OK ${Math.round((Date.now() - t0) / 1000)}s in=${u.promptTokenCount || 0} cacheR=${u.cachedContentTokenCount || 0} cacheW=${u.cacheWriteTokens || 0} out=${u.candidatesTokenCount || 0} ≈$${(u.costUsd || 0).toFixed(4)}`);
+            return { ...r, model: r.model || model, key: keys.mask(key) };
+          } catch (err) {
+            lastErr = err;
+            const msg = String(err.message).replace(/\s+/g, ' ').slice(0, 140);
+            if (err.status === 429) {
+              keys.markLimited(key, model, err.retryDelaySec, err.message);
+              console.warn(`[claude] ${model} [${keys.mask(key)}] chạm giới hạn/phút → đổi key (${msg})`);
+              break;
+            }
+            if (err.creditOut) {
+              keys.markBad(key, err.message, 6);
+              console.warn(`[claude] key ${keys.mask(key)} hết credit / chạm hạn mức chi tiêu → bỏ key 6 giờ (nạp xong bấm "Kiểm tra key") (${msg})`);
+              break;
+            }
+            if (isKeyError(err)) {
+              keys.markBad(key, err.message);
+              console.warn(`[claude] key ${keys.mask(key)} lỗi (${msg}) → bỏ key này 1 giờ`);
+              break;
+            }
+            if (!err.retryable) throw err;
+            if (/overloaded/i.test(String(err.message)) && overloadTries < 2) {
+              const wait = 15_000 * 2 ** overloadTries++;
+              console.warn(`[claude] ${model} quá tải → chờ ${wait / 1000}s thử lại`);
+              await new Promise((res) => setTimeout(res, wait));
+              continue;
+            }
+            console.warn(`[claude] ${model} không khả dụng sau ${Math.round((Date.now() - t0) / 1000)}s (${msg}) → thử model/vòng tiếp theo`);
+            modelBroken = true;
+            break;
+          }
+        }
+        if (modelBroken) break;
+      }
+    }
+    if (skippedBusy && Date.now() < busyUntil) {
+      await new Promise((res) => setTimeout(res, 3000));
+      round -= 1;
+      continue;
+    }
+    const wait = keys.nextAvailableAt(models) - Date.now();
+    if (wait > 90_000) break;
+    if (wait > 0) {
+      console.warn(`[claude] mọi key Claude đang chạm giới hạn/phút → chờ ${Math.ceil(wait / 1000)}s`);
+      await new Promise((res) => setTimeout(res, wait + 500));
+    }
+  }
+  const err = lastErr || new Error('Không có key Claude nào dùng được');
+  if (err.status === 429 || err.creditOut || isKeyError(err) || models.every((m) => !keys.keysFor(m).length)) {
+    err.quota = true;
+    err.retryAt = keys.nextAvailableAt(models);
+  } else if (err.retryable) {
+    err.overloaded = true;
+    err.retryAt = Date.now() + OVERLOAD_RETRY_MS;
+  }
+  throw err;
+}
+
+async function generateGemini(models, parts, opts = {}) {
   let lastErr;
   const overloadRetries = opts.overloadRetries ?? 3;
-  if (!keys.allKeys().length) throw new Error('Chưa có API key Gemini nào (thêm ở trang Admin → AI chấm bài, hoặc GEMINI_API_KEY)');
-  const busyUntil = Date.now() + 10 * 60_000; // chờ key rảnh tối đa 10 phút (không tính vào 3 vòng thử)
+  if (!geminiKeys().length) throw new Error('Chưa có API key Gemini nào (thêm ở trang Admin → AI chấm bài, hoặc GEMINI_API_KEY)');
+  // Chờ key rảnh / model hết quá tải tối đa 10 phút (không tính vào 3 vòng thử). Có Claude dự phòng → chỉ chờ 5 phút
+  // rồi nhường Claude, để bài không đứng quá lâu khi Gemini quá tải kéo dài.
+  const busyUntil = Date.now() + (opts.claudeBackup ? 5 : 10) * 60_000;
   for (let round = 0; round < 3; round++) {
     let skippedBusy = false;
     let skippedOverload = false;
@@ -374,4 +509,4 @@ async function generateJsonMulti(requests, { batch = true, maxWaitMin } = {}) {
   return realtime();
 }
 
-module.exports = { generateJson, generateJsonMulti, generateOnce, isRetryableModelError, isQuotaError, isKeyError, batchEnabled, apiGet };
+module.exports = { generateJson, generateJsonMulti, generateGemini, claudeSpendToday, generateOnce, isRetryableModelError, isQuotaError, isKeyError, batchEnabled, apiGet };

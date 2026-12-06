@@ -36,6 +36,8 @@ const DEFAULT_CLAUDE_MODELS = ['claude-opus-5-5'];
 function claudeModels() {
   if (/^(off|0|none)$/i.test(String(process.env.CLAUDE_GRADING_MODELS || '').trim())) return [];
   try { if (!require('./aiKeys').hasProvider('claude')) return []; } catch { return []; }
+  // Chạm trần chi tiêu hôm nay (cài ở trang Admin) → tạm bỏ Claude tới 0h, hàng chờ đợi Gemini như trước
+  try { if (require('./claudeBudget').today().over) return []; } catch { /* bỏ qua */ }
   const env = envList('CLAUDE_GRADING_MODELS').filter((m) => /^claude-/.test(m));
   return env.length ? env : DEFAULT_CLAUDE_MODELS;
 }

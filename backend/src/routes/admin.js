@@ -371,12 +371,39 @@ router.delete('/ai-keys/:id', (req, res) => {
   res.json({ message: 'Đã xoá key' });
 });
 
+// Credit Claude: đã tiêu (ước tính theo bảng giá) + trần mỗi ngày (tổng credit ÷ 30, hoặc tự đặt)
+router.get('/claude-budget', (req, res) => {
+  res.json(require('../services/claudeBudget').report(30));
+});
+router.put('/claude-budget', (req, res) => {
+  const budget = require('../services/claudeBudget');
+  try {
+    budget.saveSettings(req.body || {});
+    res.json({ message: 'Đã lưu cài đặt credit Claude', report: budget.report(30) });
+  } catch (e) {
+    res.status(400).json({ message: e.message });
+  }
+});
+
 // Kiểm tra key còn dùng được không: chỉ gọi lệnh liệt kê model (KHÔNG tốn lượt chấm bài)
 router.post('/ai-keys/test', async (req, res) => {
   const { apiGet } = require('../services/geminiClient');
   const { redactSecrets } = require('../services/security');
-  const results = await Promise.all(aiKeys.allKeys().map(async ({ key, id, source }) => {
+  const results = await Promise.all(aiKeys.allKeys().map(async ({ key, id, source, provider }) => {
     try {
+      // Key Claude: hỏi thông tin model chấm (không tốn token). Hết credit thì lệnh này vẫn chạy được → chỉ báo key hợp lệ.
+      if (provider === 'claude') {
+        const Anthropic = require('@anthropic-ai/sdk');
+        try {
+          await new Anthropic({ apiKey: key, maxRetries: 0, timeout: 30_000 }).models.retrieve('claude-opus-5-5');
+          aiKeys.markOk(key);
+          return { id: id || null, source, masked: aiKeys.mask(key), ok: true, message: 'Key Claude dùng được' };
+        } catch (e) {
+          const msg = redactSecrets(String((e && e.message) || e));
+          if (e && (e.status === 401 || e.status === 403)) aiKeys.markBad(key, msg);
+          return { id: id || null, source, masked: aiKeys.mask(key), ok: false, message: msg.slice(0, 160) };
+        }
+      }
       const r = await apiGet('models?pageSize=1', key);
       if (r.ok) return { id: id || null, source, masked: aiKeys.mask(key), ok: true, message: 'Key dùng được' };
       const msg = redactSecrets((r.body && r.body.error && r.body.error.message) || `HTTP ${r.status}`);
