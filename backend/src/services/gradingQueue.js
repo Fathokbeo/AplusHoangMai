@@ -272,13 +272,15 @@ function nextSlotAt(t = Date.now()) {
 const fmtSlot = (t) => new Date(t).toLocaleString('vi-VN', { timeZone: VN_TZ, hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
 // Lần chấm gom sắp tới của 1 bài tập (để hiện "Chờ chấm lúc ..."): đợt chấm sớm đã hẹn (nộp hộ / chấm lại /
 // giờ trung tâm) → hoặc sớm hơn giữa mốc chấm sắp tới và (hạn nộp − 60 phút)
-// Khung "thả phanh" (mặc định 00:00–08:00 giờ VN, mọi ngày): còn bài chờ là chấm liên tục, không theo mốc —
-// giờ đêm không ai dùng web nên chấm dồn cho hết hàng chờ trước giờ học. Ghi đè: GRADING_OPEN_HOURS ("" để tắt).
+// Khung "thả phanh" (giờ VN, mọi ngày): còn bài chờ là chấm liên tục, không theo mốc.
+//  • 00:00–08:00: giờ đêm không ai dùng web → chấm dồn cho hết hàng chờ trước giờ học;
+//  • 15:00–17:00: Google reset lượt miễn phí theo ngày lúc nửa đêm giờ Thái Bình Dương (≈15h VN) → chấm ngay khi
+//    vừa có lượt mới, không để bài chờ tới mốc tối.
+// Ghi đè: GRADING_OPEN_HOURS="00:00-08:00,15:00-17:00" (nhiều khung cách nhau dấu phẩy; "" để tắt).
 function inOpenHours(t = Date.now()) {
-  const r = parseRange(process.env.GRADING_OPEN_HOURS ?? '00:00-08:00');
-  if (!r) return false;
   const m = vnNow(t).minutes;
-  return m >= r.start && m < r.end;
+  return String(process.env.GRADING_OPEN_HOURS ?? '00:00-08:00,15:00-17:00').split(',')
+    .map((x) => parseRange(x.trim())).some((r) => r && m >= r.start && m < r.end);
 }
 let openLaunchedAt = 0;
 
@@ -653,7 +655,9 @@ async function runScheduledGrading({ homeworkId = null, reason = '', realtime = 
     };
 
     // Số "chỗ" chạy cùng lúc = số key còn lượt model mạnh × số nhóm mỗi key gánh (GRADING_PARALLEL_PER_KEY, mặc định 2)
-    const usable = Math.max(...gradingModels().map((m) => aiKeys.keysFor(m, { rotate: false }).length), 1);
+    // Đếm cả key sẽ hồi lượt trong 1 phút tới: đợt chạy đúng lúc reset quota ngày (≈15:00) mà chỉ đếm key đang dùng
+    // được thì cả đợt 60 bài chỉ chạy 1–2 làn dù nửa phút sau đủ 14 key (06/12/2026)
+    const usable = Math.max(aiKeys.usableKeyCount(gradingModels(), Date.now() + 60_000), 1);
     const perKey = Math.max(1, Number(process.env.GRADING_PARALLEL_PER_KEY) || 2);
     const maxPar = fast
       // ưu tiên: nhiều nhóm chạy cùng lúc, chia đều qua các key (mặc định 8). Ảnh bài làm giải mã trong tiến trình
@@ -767,7 +771,7 @@ async function scheduleTick() {
     const now = Date.now();
     // 0) Đợt chấm sớm đã hẹn (nộp hộ / giáo viên bấm chấm lại / giờ trung tâm) — chạy ở mọi chế độ
     for (const [hwId, e] of soonRuns) {
-      if (now >= e.at && !isRunning(`hw:${hwId}`)) {
+      if (now >= e.at && !isRunning(`hw:${hwId}`) && modelsAvailableSoon()) { // hết lượt mọi model → giữ hẹn, chờ có lượt
         soonRuns.delete(hwId);
         launch({ homeworkId: hwId, reason: e.reason, realtime: e.realtime });
       }
@@ -787,7 +791,7 @@ async function scheduleTick() {
     //    ngủ đúng mốc, kể cả mốc hôm trước). Gọi thường, KHÔNG dùng Batch: lô Batch có thể chờ hàng giờ, server
     //    gói free ngủ giữa chừng là mất cả đợt, còn mốc chấm cần có điểm trước giờ học.
     const slot = lastSlotAt(now);
-    if (slot != null && !isRunning('all')) {
+    if (slot != null && !isRunning('all') && modelsAvailableSoon()) { // hết lượt → chưa đánh dấu, có lượt mới chạy bù
       const key = `slot:${new Date(slot).toISOString()}`;
       if (!ranBefore(db, key)) {
         markRan(db, key);
@@ -799,7 +803,7 @@ async function scheduleTick() {
     if (inOpenHours(now) && !isRunning('all') && now - openLaunchedAt > 60_000 && modelsAvailableSoon()
       && db.prepare("SELECT 1 FROM submissions WHERE grading_status='scheduled' LIMIT 1").get()) {
       openLaunchedAt = now;
-      launch({ reason: 'khung chấm liên tục ban đêm', realtime: true });
+      launch({ reason: 'khung chấm liên tục', realtime: true });
     }
     // 3) Trước hạn nộp N phút: chấm riêng các bài đang chờ của bài tập đó
     const dues = db.prepare(`SELECT DISTINCT h.id, h.due_date FROM homework h JOIN submissions s ON s.homework_id=h.id
@@ -807,7 +811,7 @@ async function scheduleTick() {
     for (const d of dues) {
       const at = Date.parse(d.due_date) - predueMinutes() * 60_000;
       const key = `predue:${d.id}:${d.due_date}`;
-      if (Number.isFinite(at) && now >= at && !ranBefore(db, key) && !isRunning(`hw:${d.id}`)) {
+      if (Number.isFinite(at) && now >= at && !ranBefore(db, key) && !isRunning(`hw:${d.id}`) && modelsAvailableSoon()) {
         markRan(db, key);
         launch({ homeworkId: d.id, reason: `trước hạn nộp bài #${d.id}`, realtime: true });
       }

@@ -186,6 +186,15 @@ function nextAvailableAt(models) {
   return Number.isFinite(best) ? best : now + 15 * 60_000;
 }
 
+// Số key dùng được (không hỏng, còn lượt ít nhất 1 model trong danh sách) tính tới thời điểm `at`
+function usableKeyCount(models, at = Date.now()) {
+  return allKeys().filter(({ key }) => {
+    const st = state(key);
+    if (st.bad && st.bad.until > at) return false;
+    return models.some((m) => !((st.models.get(m) || {}).until > at));
+  }).length;
+}
+
 // Trạng thái cho trang admin (KHÔNG trả key đầy đủ)
 function statusList(models) {
   const now = Date.now();
@@ -209,4 +218,4 @@ function statusList(models) {
   });
 }
 
-module.exports = { allKeys, keysFor, usableNow, busy, acquire, release, markLimited, markBad, markOk, batchKey, batchUsable, markBatchOff, nextAvailableAt, statusList, splitKeys, mask };
+module.exports = { allKeys, keysFor, usableNow, busy, acquire, release, markLimited, markBad, markOk, batchKey, batchUsable, markBatchOff, nextAvailableAt, usableKeyCount, statusList, splitKeys, mask };
