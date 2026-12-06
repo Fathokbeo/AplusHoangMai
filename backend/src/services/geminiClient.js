@@ -94,6 +94,9 @@ function apiError(model, status, body) {
   // message để aiKeys.markLimited cho key nghỉ tới lúc reset thay vì thử lại sau ~30 giây
   const qf = ((body && body.error && body.error.details) || []).find((d) => d && /QuotaFailure/.test(d['@type'] || ''));
   if (qf && JSON.stringify(qf.violations || []).match(/PerDay/i)) err.message += ' [PerDay]';
+  // Tên hạn mức bị chạm (theo phút / token / ngày) — để log biết chính xác vì sao bị từ chối
+  const ids = qf ? [...new Set((qf.violations || []).map((v) => v && v.quotaId).filter(Boolean))] : [];
+  if (ids.length) err.message += ` [quota: ${ids.join(', ').slice(0, 200)}]`;
   return err;
 }
 
@@ -181,7 +184,7 @@ async function generateJson(models, parts, opts = {}) {
             lastErr = err;
             if (err.status === 429 || isQuotaError(err)) {
               keys.markLimited(key, model, err.retryDelaySec, err.message);
-              console.warn(`[gemini] ${model} [${keys.mask(key)}] hết lượt → đổi key`);
+              console.warn(`[gemini] ${model} [${keys.mask(key)}] hết lượt → đổi key (${err.retryDelaySec ? `thử lại sau ${err.retryDelaySec}s; ` : ''}${String(err.message).replace(/\s+/g, ' ').slice(0, 120)} ${(String(err.message).match(/\[(PerDay|quota:[^\]]*)\]/g) || []).join(' ')})`);
               break; // key tiếp theo
             }
             if (isKeyError(err)) {
