@@ -36,8 +36,8 @@ const DEFAULT_CLAUDE_MODELS = ['claude-opus-5-5'];
 function claudeModels() {
   if (/^(off|0|none)$/i.test(String(process.env.CLAUDE_GRADING_MODELS || '').trim())) return [];
   try { if (!require('./aiKeys').hasProvider('claude')) return []; } catch { return []; }
-  // Chạm trần chi tiêu hôm nay (cài ở trang Admin) → tạm bỏ Claude tới 0h, hàng chờ đợi Gemini như trước
-  try { if (require('./claudeBudget').today().over) return []; } catch { /* bỏ qua */ }
+  // Ngân sách hôm nay không còn đủ cho thêm 1 bài (đã tiêu + đang giữ chỗ) → tạm bỏ Claude tới 0h, hàng chờ đợi Gemini
+  try { if (!require('./claudeBudget').today().canStart) return []; } catch { /* bỏ qua */ }
   const env = envList('CLAUDE_GRADING_MODELS').filter((m) => /^claude-/.test(m));
   return env.length ? env : DEFAULT_CLAUDE_MODELS;
 }
@@ -366,7 +366,12 @@ const GROUP_REVIEW_SCHEMA = groupOf(REVIEW_SCHEMA);
 // common: { answerFilePath, maxScore, gradingNote, partsConfig, scope, models, realtime, lessons, hints }
 // students: [{ files, studentAnswers, annotatePrefix }]
 // Trả về mảng cùng thứ tự: { ok: true, score, feedback, details, marks, raw } | { ok: false, error }.
-async function gradeGroup(common, students) {
+// Mỗi nhóm chạy trong 1 "vé" ngân sách Claude: chỉ khi nhóm thật sự cần Claude mới giữ chỗ cho đủ cả nhóm
+function gradeGroup(common, students) {
+  return require('./claudeBudget').withGroupTicket((students || []).length, () => gradeGroupInner(common, students));
+}
+
+async function gradeGroupInner(common, students) {
   const { answerFilePath, maxScore = 10, gradingNote = '', partsConfig = null, scope = null, models: modelsOverride = null, realtime = false, lessons = [], hints = [] } = common;
   const cfg = parsePartsConfig(partsConfig);
 
@@ -546,7 +551,7 @@ ${hasAnswerFile ? '\nTài liệu đính kèm ngay sau đây là FILE ĐÁP ÁN /
   const [s1, s2] = await generateJsonMulti([gradeReq(1, S), gradeReq(2, S)], { batch: useBatch });
   [[s1, run1, 1], [s2, run2, 2]].forEach(([s, m, v]) => {
     if (s.status === 'fulfilled') {
-      usage.push({ step: `run${v}`, model: s.value.model, usage: s.value.usage, students: S.length });
+      usage.push({ step: `run${v}`, model: s.value.model, usage: s.value.usage, students: S.length, who: S.map((x) => x.idx) });
       extract(s.value, S).forEach((val, k) => m.set(k, val));
     } else {
       errs[v] = s.reason;
@@ -559,7 +564,7 @@ ${hasAnswerFile ? '\nTài liệu đính kèm ngay sau đây là FILE ĐÁP ÁN /
     if (!missing.length) continue;
     try {
       const r = await generateJson(all, [...partsFor(missing), gradeTask(v, missing)], gradeReq(v, missing).opts);
-      usage.push({ step: `run${v}`, model: r.model, usage: r.usage, students: missing.length });
+      usage.push({ step: `run${v}`, model: r.model, usage: r.usage, students: missing.length, who: missing.map((x) => x.idx) });
       extract(r, missing).forEach((val, k) => m.set(k, val));
     } catch (err) {
       errs[v] = err;
@@ -622,7 +627,7 @@ Trả về JSON theo schema.`,
       const [rv] = await generateJsonMulti([{ models: all, parts: [...partsFor(toReview), reviewTask], opts: { ...genOpts, schema: multi ? GROUP_REVIEW_SCHEMA : REVIEW_SCHEMA } }], { batch: useBatch });
       if (rv.status !== 'fulfilled') throw rv.reason;
       const r = rv.value;
-      usage.push({ step: 'review', model: r.model, usage: r.usage, students: toReview.length });
+      usage.push({ step: 'review', model: r.model, usage: r.usage, students: toReview.length, who: toReview.map((x) => x.idx) });
       const reviewed = extract(r, toReview);
       toReview.forEach((s) => {
         const p = per.get(s.idx);
@@ -663,6 +668,12 @@ Trả về JSON theo schema.`,
       console.error(`[AI grading] đối chiếu lỗi: ${err.message}`);
     }
   }
+
+  // Tiền Claude của 1 em (từ các lượt gọi Claude có em đó); ghi số bài + tiền vào thống kê để ước tính trung bình mỗi bài
+  const claudeUsdOf = (idx) => Math.round(usage
+    .filter((u) => /^claude-/.test(String(u.model || '')) && Array.isArray(u.who) && u.who.includes(idx))
+    .reduce((a, u) => a + (Number(u.usage && u.usage.costUsd) || 0) / u.who.length, 0) * 10000) / 10000;
+  try { require('./claudeBudget').recordSubmissions(S.filter((s) => run1.has(s.idx) || run2.has(s.idx)).map((s) => claudeUsdOf(s.idx))); } catch { /* bỏ qua */ }
 
   // ── Kết quả từng học sinh ───────────────────────────────────────────────────────────────────
   // Có bước nào (chấm lần 1/2, đối chiếu) không chạy trên tầng chính xác nhất → gắn cờ "nên xem lại"
@@ -732,6 +743,8 @@ Trả về JSON theo schema.`,
       rubric_note: final.rubric_note,
       comparison: p.comparison,
       usage,
+      // Tiền Claude (USD, ước tính) cho RIÊNG bài này: mỗi lượt gọi chia đều cho số em trong lượt
+      claude_usd: claudeUsdOf(s.idx),
     };
 
     // Vẽ kết quả lên ảnh bài làm (đúng thứ tự trang)

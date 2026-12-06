@@ -43,13 +43,37 @@ cc.generateClaude = async (model, parts, opts, key) => { log.push(`claude:${mode
   assert.deepStrictEqual(log, ['claude:claude-opus-5-5']);
 
   // 4) Claude 429 → báo quota, có retryAt
-  claudeBehavior = () => { const e = new Error('429 claude-opus-5-5: rate_limit_error'); e.status = 429; e.retryDelaySec = 600; throw e; };
+  claudeBehavior = () => { const e = new Error('429 claude-opus-5-5: rate_limit_error'); e.status = 429; e.retryDelaySec = 0.001; throw e; };
   await assert.rejects(gc.generateJson(sm, [{ text: 'đề' }], {}), (e) => e.quota === true && e.retryAt > Date.now());
 
   // 5) Trần ngân sách: vượt → Claude biến khỏi danh sách model
   process.env.CLAUDE_DAILY_BUDGET_USD = '0.005';
   assert.ok(require('../src/services/claudeBudget').today().over, 'đã tiêu 0.01 > trần 0.005');
   assert.ok(!strongModels().includes('claude-opus-5-5'));
+  delete process.env.CLAUDE_DAILY_BUDGET_USD;
+
+  await new Promise((r) => setTimeout(r, 1500)); // key Claude hết "giới hạn/phút" giả của bước 4
+  process.env.CLAUDE_API_KEYS = 'sk-ant-api03-FAKEclaudekey1111111111'; // key mới, chưa bị đánh dấu ở bước 4
+  // 5b) Giữ chỗ theo nhóm: ước tính mặc định 0.8 × 1.2 = 0.96/bài; trần 2.0 (đã tiêu 0.01)
+  const budget = require('../src/services/claudeBudget');
+  process.env.CLAUDE_DAILY_BUDGET_USD = '2.0';
+  claudeBehavior = () => ({ json: { ok: 'claude' }, model: 'claude-opus-5-5', usage: { costUsd: 1.5 } });
+  log.length = 0;
+  //   nhóm 3 em cần ≈2.88 > còn ≈1.99 → KHÔNG gọi Claude lần nào
+  await assert.rejects(budget.withGroupTicket(3, () => gc.generateJson(sm, [{ text: 'đề' }], {})), (e) => e.quota === true && /không đủ/.test(e.message));
+  assert.deepStrictEqual(log, [], 'nhóm không đủ ngân sách thì chưa tốn đồng nào');
+  //   nhóm 1 em cần 0.96 → giữ chỗ; lượt 1 tiêu 1.5, lượt 2 vẫn chạy dù đã vượt trần (chấm cho xong bài)
+  await budget.withGroupTicket(1, async () => {
+    await gc.generateJson(sm, [{ text: 'đề' }], {});
+    assert.ok(budget.today().reserved_students === 1);
+    await gc.generateJson(sm, [{ text: 'đề' }], {});
+  });
+  assert.strictEqual(log.length, 2, 'nhóm đã giữ chỗ chạy đủ 2 lượt');
+  assert.strictEqual(budget.today().reserved, 0, 'xong nhóm thì nhả chỗ');
+  assert.ok(!budget.today().canStart && !strongModels().includes('claude-opus-5-5'), 'hết ngân sách → không nhận bài mới');
+  //   chi phí mỗi bài → trung bình
+  budget.recordSubmissions([0.5, 0.7, 0.6]);
+  assert.ok(Math.abs(budget.estimatePerSubmission() - 0.72) < 1e-6, 'ước tính = TB 0.6 × 1.2');
   delete process.env.CLAUDE_DAILY_BUDGET_USD;
 
   // 6) Batch Google không bao giờ nhận model/key Claude

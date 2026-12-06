@@ -9,12 +9,22 @@
 //   total_usd + start_day (ngày nạp) để tính "đã tiêu từ lúc nạp / còn lại".
 //   Chưa cài gì → dùng biến môi trường CLAUDE_DAILY_BUDGET_USD (nếu có).
 // - Chạm trần → Claude tạm nghỉ tới 0h hôm sau (aiGrading.claudeModels bỏ Claude khỏi danh sách; hàng chờ đợi Gemini).
-//   Các lượt đang chạy dở vẫn được tính nên có thể vượt trần một chút (vài lượt).
+// - GIỮ CHỖ THEO NHÓM: lượt Claude ĐẦU TIÊN của một nhóm học sinh giữ trước (số em × chi phí ước tính mỗi bài) trong ngân
+//   sách còn lại của ngày. Không đủ → nhóm đó KHÔNG dùng Claude (chưa tốn đồng nào), bài chờ Gemini / ngày mai. Đã giữ chỗ
+//   → mọi lượt còn lại của nhóm (chấm lần 2, đối chiếu) chạy tiếp dù chạm trần → không có bài chấm dở bỏ phí tiền.
+// - Chi phí mỗi bài: aiGrading cộng tiền các lượt Claude của từng em (chia đều theo số em trong lượt gọi) → ghi
+//   review.claude_usd của bài + cộng vào claude_spend (submissions, submission_usd) để ước tính trung bình mỗi bài.
 
 const SETTING_KEY = 'claude_budget';
 const vnDay = (t = Date.now()) => new Date(t + 7 * 3600_000).toISOString().slice(0, 10);
 const nextVnMidnight = () => Date.parse(`${vnDay()}T00:00:00+07:00`) + 86_400_000;
 const round4 = (n) => Math.round((Number(n) || 0) * 10000) / 10000;
+const { AsyncLocalStorage } = require('async_hooks');
+const ticketStore = new AsyncLocalStorage(); // vé giữ chỗ của nhóm đang chấm (đi theo mọi lời gọi async trong nhóm)
+const openTickets = new Set();
+// Chưa đủ dữ liệu → ước tính mặc định mỗi bài (Opus 5.5, effort cao, 2–3 lượt gọi, có cache). Ghi đè CLAUDE_EST_PER_SUBMISSION_USD
+const DEFAULT_EST_USD = () => (Number(process.env.CLAUDE_EST_PER_SUBMISSION_USD) > 0 ? Number(process.env.CLAUDE_EST_PER_SUBMISSION_USD) : 0.8);
+const SAFETY = 1.2; // giữ dư 20% so với trung bình: bài nhiều trang tốn hơn bài trung bình
 
 let tableReady = false;
 function db() {
@@ -29,13 +39,16 @@ function db() {
       cache_read_tokens INTEGER DEFAULT 0,
       cache_write_tokens INTEGER DEFAULT 0
     )`);
+    for (const col of ['submissions INTEGER DEFAULT 0', 'submission_usd REAL DEFAULT 0']) {
+      try { d.exec(`ALTER TABLE claude_spend ADD COLUMN ${col}`); } catch { /* đã có cột */ }
+    }
     tableReady = true;
   }
   return d;
 }
 
 // Không có DB (test, script lẻ) → giữ trong bộ nhớ để vẫn chặn trần được
-const memory = new Map(); // day → { usd, calls }
+const memory = new Map(); // day → { usd, calls, submissions, submission_usd }
 
 function recordSpend(usage = {}) {
   const usd = Number(usage.costUsd) || 0;
@@ -44,6 +57,8 @@ function recordSpend(usage = {}) {
   const cacheW = Number(usage.cacheWriteTokens) || 0;
   const input = Math.max(0, (Number(usage.promptTokenCount) || 0) - cacheR - cacheW);
   const output = Number(usage.candidatesTokenCount) || 0;
+  const t = ticketStore.getStore();
+  if (t) t.spent += usd;
   try {
     db().prepare(`INSERT INTO claude_spend (day, usd, calls, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens)
       VALUES (?, ?, 1, ?, ?, ?, ?)
@@ -105,13 +120,90 @@ function spentOn(day) {
   }
 }
 
+// Số bài Claude đã chấm xong hôm nay: costs = [USD của từng bài]
+function recordSubmissions(costs = []) {
+  const list = costs.filter((c) => Number(c) > 0);
+  if (!list.length) return;
+  const sum = list.reduce((a, c) => a + Number(c), 0);
+  const day = vnDay();
+  try {
+    db().prepare(`INSERT INTO claude_spend (day, submissions, submission_usd) VALUES (?, ?, ?)
+      ON CONFLICT(day) DO UPDATE SET submissions = submissions + excluded.submissions, submission_usd = submission_usd + excluded.submission_usd`)
+      .run(day, list.length, sum);
+  } catch {
+    const m = memory.get(day) || { usd: 0, calls: 0 };
+    m.submissions = (m.submissions || 0) + list.length;
+    m.submission_usd = (m.submission_usd || 0) + sum;
+    memory.set(day, m);
+  }
+}
+
+// Chi phí trung bình 1 bài (14 ngày gần nhất, cần ≥ 3 bài), chưa đủ dữ liệu → mặc định
+function avgPerSubmission() {
+  let subs = 0, usd = 0;
+  try {
+    const r = db().prepare('SELECT SUM(submissions) AS n, SUM(submission_usd) AS u FROM claude_spend WHERE day >= ?')
+      .get(vnDay(Date.now() - 13 * 86_400_000)) || {};
+    subs = Number(r.n) || 0; usd = Number(r.u) || 0;
+  } catch {
+    for (const m of memory.values()) { subs += m.submissions || 0; usd += m.submission_usd || 0; }
+  }
+  return subs >= 3 ? { usd: usd / subs, from: subs } : { usd: DEFAULT_EST_USD(), from: 0 };
+}
+const estimatePerSubmission = () => round4(avgPerSubmission().usd * SAFETY);
+
+// Tiền đã giữ chỗ mà chưa tiêu (các nhóm đang chấm bằng Claude)
+const outstanding = () => [...openTickets].reduce((a, t) => a + Math.max(0, t.amount - t.spent), 0);
+
 // Trạng thái hôm nay — dùng để chặn trước mỗi lượt gọi
 function today() {
   const day = vnDay();
   const { usd, calls } = spentOn(day);
   const cap = dailyCap();
-  return { day, usd: round4(usd), calls, budget: cap, over: cap != null && usd >= cap, resetAt: nextVnMidnight() };
+  const est = estimatePerSubmission();
+  const reserved = outstanding();
+  const remaining = cap == null ? null : Math.max(0, cap - usd - reserved);
+  return {
+    day, usd: round4(usd), calls, budget: cap, over: cap != null && usd >= cap, resetAt: nextVnMidnight(),
+    est_per_submission: est,
+    reserved: round4(reserved),
+    reserved_students: [...openTickets].reduce((a, t) => a + t.students, 0),
+    remaining: remaining == null ? null : round4(remaining),
+    fits: remaining == null ? null : Math.floor(remaining / est), // còn đủ cho khoảng bấy nhiêu bài
+    canStart: remaining == null || remaining >= est,              // còn đủ cho ít nhất 1 bài mới
+  };
 }
+
+// Chạy fn trong "vé" của một nhóm `students` học sinh; vé chỉ giữ chỗ khi nhóm thực sự gọi Claude lần đầu.
+async function withGroupTicket(students, fn) {
+  const t = { students: Math.max(1, Number(students) || 1), amount: 0, spent: 0, reserved: false };
+  try {
+    return await ticketStore.run(t, fn);
+  } finally {
+    openTickets.delete(t);
+  }
+}
+
+// Gọi ngay trước MỖI lượt Claude. Trả { ok } hoặc { ok: false, reason, retryAt }.
+function claimForCall() {
+  const t = ticketStore.getStore();
+  const cap = dailyCap();
+  if (t && t.reserved) return { ok: true }; // nhóm đã giữ chỗ → chấm cho xong
+  const st = today();
+  if (cap == null) { if (t) { t.reserved = true; t.amount = 0; openTickets.add(t); } return { ok: true }; }
+  const need = t ? t.students * st.est_per_submission : Math.min(st.est_per_submission, 0.1); // việc nhẹ ngoài nhóm: vài xu
+  if (st.remaining < need) {
+    return {
+      ok: false,
+      retryAt: st.resetAt,
+      reason: `ngân sách Claude hôm nay còn ≈$${st.remaining.toFixed(2)} (đã tiêu $${st.usd.toFixed(2)}, đang giữ $${st.reserved.toFixed(2)}), `
+        + `không đủ cho ${t ? `${t.students} bài × ≈$${st.est_per_submission.toFixed(2)}` : 'việc này'} → không gửi Claude, chờ Gemini / 0h`,
+    };
+  }
+  if (t) { t.reserved = true; t.amount = need; openTickets.add(t); }
+  return { ok: true };
+}
+
 
 // Cho trang admin: cài đặt, hôm nay, 30 ngày gần nhất, đã tiêu từ ngày nạp / còn lại
 function report(days = 30) {
@@ -121,7 +213,8 @@ function report(days = 30) {
   let sinceStart = null;
   try {
     const from = vnDay(Date.now() - (days - 1) * 86_400_000);
-    history = db().prepare(`SELECT day, usd, calls, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
+    history = db().prepare(`SELECT day, usd, calls, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+      submissions, submission_usd
       FROM claude_spend WHERE day >= ? ORDER BY day DESC`).all(from)
       .map((r) => ({ ...r, usd: round4(r.usd) }));
     if (s.start_day) sinceStart = round4((db().prepare('SELECT SUM(usd) AS u FROM claude_spend WHERE day >= ?').get(s.start_day) || {}).u);
@@ -135,8 +228,12 @@ function report(days = 30) {
     last30_usd: last30,
     since_start_usd: sinceStart,
     remaining_usd: s.total_usd != null && sinceStart != null ? round4(Math.max(0, s.total_usd - sinceStart)) : null,
+    avg_per_submission: (() => { const a = avgPerSubmission(); return { usd: round4(a.usd), from: a.from }; })(),
     history,
   };
 }
 
-module.exports = { recordSpend, today, report, getSettings, saveSettings, dailyCap, vnDay };
+module.exports = {
+  recordSpend, recordSubmissions, today, report, getSettings, saveSettings, dailyCap, vnDay,
+  withGroupTicket, claimForCall, estimatePerSubmission,
+};

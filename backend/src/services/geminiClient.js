@@ -200,11 +200,13 @@ async function generateJson(models, parts, opts = {}) {
 // Claude: lần lượt từng model Claude × từng key Claude. Cùng một đề (cùng phần đầu prompt) luôn bắt đầu từ CÙNG
 // một key → cache prompt (đề + đáp án) nằm ở tổ chức của key đó được dùng lại, đỡ ~90% tiền phần đầu.
 async function generateClaude(models, parts, opts = {}) {
-  const sp = claudeSpendToday();
-  if (sp.over) {
-    const e = new Error(`429 Claude đã tiêu ≈$${sp.usd.toFixed(2)} hôm nay, chạm trần $${sp.budget}/ngày → chờ 0h hoặc Gemini có lượt lại`);
+  // Giữ chỗ ngân sách: lượt đầu của nhóm giữ đủ tiền cho cả nhóm; không đủ thì KHÔNG gửi (chưa tốn đồng nào)
+  const claim = budget.claimForCall();
+  if (!claim.ok) {
+    console.warn(`[claude] ${claim.reason}`);
+    const e = new Error(`429 ${claim.reason}`);
     e.quota = true;
-    e.retryAt = sp.resetAt;
+    e.retryAt = claim.retryAt;
     throw e;
   }
   let lastErr;

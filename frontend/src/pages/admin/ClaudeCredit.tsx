@@ -6,12 +6,19 @@ import { Wallet, Save } from 'lucide-react';
 // Thẻ "Credit Claude" ở trang AI chấm bài: tiền Claude đã tiêu (ước tính theo bảng giá, theo ngày giờ VN) và trần
 // chi tiêu mỗi ngày — chia đều tổng credit cho 30 ngày, hoặc tự đặt. Chạm trần → Claude nghỉ tới 0h, bài chờ Gemini.
 type Mode = 'monthly' | 'daily' | 'off';
-type Day = { day: string; usd: number; calls: number; input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number };
+type Day = {
+  day: string; usd: number; calls: number; input_tokens: number; output_tokens: number; cache_read_tokens: number; cache_write_tokens: number;
+  submissions: number | null; submission_usd: number | null;
+};
 type Report = {
   settings: { mode: Mode | null; total_usd: number | null; daily_usd: number | null; start_day: string | null };
   effective_mode: Mode | 'env';
   daily_cap: number | null;
-  today: { day: string; usd: number; calls: number; budget: number | null; over: boolean };
+  today: {
+    day: string; usd: number; calls: number; budget: number | null; over: boolean;
+    est_per_submission: number; reserved: number; reserved_students: number; remaining: number | null; fits: number | null; canStart: boolean;
+  };
+  avg_per_submission: { usd: number; from: number };
   last30_usd: number;
   since_start_usd: number | null;
   remaining_usd: number | null;
@@ -77,8 +84,13 @@ export default function ClaudeCredit() {
               <div style={{ width: `${pct}%`, height: '100%', background: r.today.over ? '#C62828' : pct > 80 ? '#E65100' : '#2E7D32' }} />
             </div>
           )}
-          <div style={{ fontSize: '0.72rem', color: '#888', marginTop: 4 }}>{r.today.calls} lượt gọi</div>
-          {r.today.over && <span className="badge badge-red" style={{ marginTop: 4 }}>Đã chạm trần — Claude nghỉ tới 0h</span>}
+          <div style={{ fontSize: '0.72rem', color: '#888', marginTop: 4 }}>
+            {r.today.calls} lượt gọi
+            {r.today.reserved_students > 0 && <> · đang giữ {usd(r.today.reserved)} cho {r.today.reserved_students} bài đang chấm</>}
+          </div>
+          {r.today.fits != null && (r.today.canStart
+            ? <div style={{ fontSize: '0.78rem', color: '#2E7D32', marginTop: 4 }}>Còn đủ cho khoảng <strong>{r.today.fits}</strong> bài hôm nay</div>
+            : <span className="badge badge-red" style={{ marginTop: 4 }}>Không đủ cho thêm 1 bài — Claude nghỉ tới 0h</span>)}
         </div>
         <div style={{ flex: '1 1 220px', background: '#FAFAFA', borderRadius: 8, padding: '10px 12px' }}>
           <div style={{ fontSize: '0.75rem', color: '#888' }}>
@@ -89,6 +101,16 @@ export default function ClaudeCredit() {
             {r.settings.total_usd != null && <span style={{ fontSize: '0.8rem', fontWeight: 400, color: '#888' }}> / {usd(r.settings.total_usd)}</span>}
           </div>
           {r.remaining_usd != null && <div style={{ fontSize: '0.8rem', color: '#2E7D32', marginTop: 4 }}>Còn lại ≈ {usd(r.remaining_usd)}</div>}
+        </div>
+        <div style={{ flex: '1 1 220px', background: '#FAFAFA', borderRadius: 8, padding: '10px 12px' }}>
+          <div style={{ fontSize: '0.75rem', color: '#888' }}>Mỗi bài tốn khoảng</div>
+          <div style={{ fontSize: '1.3rem', fontWeight: 700 }}>{usd(r.avg_per_submission.usd)}</div>
+          <div style={{ fontSize: '0.72rem', color: '#888', marginTop: 4 }}>
+            {r.avg_per_submission.from > 0
+              ? `trung bình ${r.avg_per_submission.from} bài Claude chấm (14 ngày)`
+              : 'ước tính ban đầu — sẽ tự chỉnh theo số liệu thật sau vài bài'}
+            . Giữ chỗ {usd(r.today.est_per_submission)}/bài (dư 20%).
+          </div>
         </div>
       </div>
 
@@ -116,7 +138,9 @@ export default function ClaudeCredit() {
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 8, flexWrap: 'wrap' }}>
         <button className="btn btn-primary btn-sm" onClick={save} disabled={saving}><Save size={14} /> {saving ? 'Đang lưu...' : 'Lưu'}</button>
         <span style={{ fontSize: '0.78rem', color: '#666' }}>
-          {mode === 'off' ? 'Claude chấm không giới hạn khi Gemini hết lượt.' : previewCap ? `Trần mỗi ngày: ${usd(previewCap)}. Chạm trần → Claude nghỉ tới 0h, bài chờ Gemini.` : 'Nhập số USD.'}
+          {mode === 'off' ? 'Claude chấm không giới hạn khi Gemini hết lượt.'
+            : previewCap ? `Trần mỗi ngày: ${usd(previewCap)} ≈ ${Math.floor(previewCap / r.today.est_per_submission)} bài. Chỉ nhận nhóm bài còn đủ tiền chấm trọn; không đủ → chờ Gemini / ngày mai.`
+            : 'Nhập số USD.'}
         </span>
       </div>
 
@@ -125,13 +149,15 @@ export default function ClaudeCredit() {
         <div className="table-wrap" style={{ marginTop: 12 }}>
           <table>
             <thead>
-              <tr><th>Ngày</th><th>Đã tiêu</th><th>Lượt gọi</th><th>Token vào</th><th>Đọc cache</th><th>Token ra</th></tr>
+              <tr><th>Ngày</th><th>Đã tiêu</th><th>Số bài</th><th>TB/bài</th><th>Lượt gọi</th><th>Token vào</th><th>Đọc cache</th><th>Token ra</th></tr>
             </thead>
             <tbody>
               {r.history.map((d) => (
                 <tr key={d.day}>
                   <td>{dmy(d.day)}</td>
                   <td style={{ fontWeight: 600, color: cap != null && d.usd >= cap ? '#C62828' : undefined }}>{usd(d.usd)}</td>
+                  <td>{d.submissions || 0}</td>
+                  <td>{d.submissions ? usd((d.submission_usd || 0) / d.submissions) : '—'}</td>
                   <td>{d.calls}</td>
                   <td>{tok(d.input_tokens + d.cache_write_tokens)}</td>
                   <td>{tok(d.cache_read_tokens)}</td>
@@ -143,7 +169,7 @@ export default function ClaudeCredit() {
         </div>
       )}
       <div style={{ fontSize: '0.72rem', color: '#999', marginTop: 6 }}>
-        Số tiền là ƯỚC TÍNH theo bảng giá (tính cả cache); số chính xác xem ở console.anthropic.com → Usage. Lượt đang chạy dở khi chạm trần vẫn được tính nên có thể vượt trần một chút.
+        Số tiền là ƯỚC TÍNH theo bảng giá (tính cả cache); số chính xác xem ở console.anthropic.com → Usage. Trước khi Claude chấm một nhóm bài, hệ thống giữ trước đủ tiền cho cả nhóm — không đủ thì không gửi, nên không có bài chấm dở tốn tiền vô ích. Bài nhiều trang hơn trung bình có thể làm vượt trần một chút.
       </div>
     </div>
   );
