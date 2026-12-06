@@ -392,6 +392,25 @@ async function analyze(kind, K, sub, submissionId) {
   return { cfg, det, aiObjective, aiEssay, needAi, cannotGrade, aiMax: aiMax || sub.max_score, scope, answerPath, subPaths };
 }
 
+// Tạo hàm header(aiScore) truyền vào renderGradedPages để ghi điểm CẢ BÀI (gồm phần máy tự chấm) lên ảnh.
+const AUTO_PART_LABEL = { multiple_choice: 'TN', true_false: 'ĐS', short_answer: 'TLN' };
+function headerFor(sub, ctx) {
+  const { cfg, det } = ctx;
+  const autoParts = [];
+  if (cfg && det && det.gradedParts) {
+    Object.keys(AUTO_PART_LABEL).forEach((k) => {
+      if (!det.gradedParts[k]) return;
+      autoParts.push({ label: AUTO_PART_LABEL[k], points: round2((det.partScore && det.partScore[k]) || 0), max: partMax(cfg, k) });
+    });
+  }
+  return (aiScore) => {
+    const rawEarned = round2((det ? det.score : 0) + (Number(aiScore) || 0));
+    let total = cfg ? scaleToTarget(rawEarned, rawMaxScore(cfg), sub.max_score) : rawEarned;
+    if (sub.max_score != null) total = Math.max(0, Math.min(sub.max_score, total));
+    return { total, totalMax: sub.max_score, autoParts };
+  };
+}
+
 // ── Lưu kết quả (phần máy chấm + phần AI chấm) ─────────────────────────────────────────────
 function finalize(kind, K, sub, submissionId, ctx, aiResult) {
   const db = getDb();
@@ -555,6 +574,7 @@ async function gradeRecord(kind, submissionId, { force = false } = {}) {
         // Sổ kinh nghiệm chấm (giáo viên đã sửa AI) + lỗi hay gặp của đề (chỉ với bài tập của lớp)
         lessons: lessonsFor(db, kind === 'hw' ? sub.hw_id : null),
         hints: kind === 'hw' ? commonErrorHints(db, sub.hw_id) : [],
+        header: headerFor(sub, ctx),
       });
     }
     return finalize(kind, K, sub, submissionId, ctx, aiResult);
@@ -694,7 +714,12 @@ async function runScheduledGrading({ homeworkId = null, reason = '', realtime = 
           lessons: lessonsFor(db, first.sub.hw_id),
           // Lỗi hay gặp tính lại trước MỖI nhóm: nhóm sau được hưởng thống kê từ các nhóm đã chấm xong
           hints: commonErrorHints(db, first.sub.hw_id),
-        }, chunk.map((it) => ({ files: it.ctx.subPaths, studentAnswers: it.sub.structured_answers, annotatePrefix: `hw_${it.id}_${Date.now()}` })));
+        }, chunk.map((it) => ({
+          files: it.ctx.subPaths,
+          studentAnswers: it.sub.structured_answers,
+          annotatePrefix: `hw_${it.id}_${Date.now()}`,
+          header: headerFor(it.sub, it.ctx),
+        })));
       } catch (err) {
         results = chunk.map(() => ({ ok: false, error: err }));
       }

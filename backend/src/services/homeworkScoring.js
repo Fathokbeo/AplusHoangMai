@@ -97,7 +97,8 @@ function scoreStructured(rawCfg, rawAns) {
   const cfg = parsePartsConfig(rawCfg);
   // pendingAi: HS không điền giao diện (AI dò ảnh). aiKeyless: HS có điền nhưng cả phần CHƯA có đáp án (AI đọc file đáp án + đáp án HS điền).
   // partStats: thống kê đúng/sai từng câu mỗi phần (để tạo nhận xét khái quát KHÔNG dùng AI, xem composeAutoFeedback).
-  const result = { score: 0, details: [], gradedParts: {}, pendingAi: [], aiKeyless: [], unresolved: [], partStats: {} };
+  // partScore: điểm thô máy chấm được của từng phần khách quan (ghi lên ảnh bài chấm: "TN: 2,5 + ...").
+  const result = { score: 0, details: [], gradedParts: {}, pendingAi: [], aiKeyless: [], unresolved: [], partStats: {}, partScore: {} };
   if (!cfg) return result;
 
   let ans = rawAns;
@@ -119,7 +120,7 @@ function scoreStructured(rawCfg, rawAns) {
         stat.total++;
         const got = up1(stud[i]);
         const ok = got !== '' && got === up1(k);
-        if (ok) { result.score += pts[i]; stat.correct++; } else { stat.wrongIdx.push(i); }
+        if (ok) { result.score += pts[i]; result.partScore.multiple_choice = (result.partScore.multiple_choice || 0) + pts[i]; stat.correct++; } else { stat.wrongIdx.push(i); }
         result.details.push({
           question: `Trắc nghiệm câu ${i + 1}`,
           status: ok ? 'correct' : 'wrong',
@@ -159,6 +160,7 @@ function scoreStructured(rawCfg, rawAns) {
         }
         const earned = round2((pts[i] || 0) * ladder[correct]);
         result.score += earned;
+        result.partScore.true_false = (result.partScore.true_false || 0) + earned;
         stat.wrongSub += 4 - correct;
         if (correct === 4) stat.correct++; else stat.wrongIdx.push(i);
         const status = correct === 4 ? 'correct' : correct === 0 ? 'wrong' : 'partial';
@@ -187,7 +189,7 @@ function scoreStructured(rawCfg, rawAns) {
         stat.total++;
         const got = stud[i];
         const ok = saMatch(got, k);
-        if (ok) { result.score += pts[i]; stat.correct++; } else { stat.wrongIdx.push(i); }
+        if (ok) { result.score += pts[i]; result.partScore.short_answer = (result.partScore.short_answer || 0) + pts[i]; stat.correct++; } else { stat.wrongIdx.push(i); }
         result.details.push({
           question: `Trả lời ngắn câu ${i + 1}`,
           status: ok ? 'correct' : 'wrong',

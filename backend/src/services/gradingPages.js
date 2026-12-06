@@ -4,8 +4,8 @@
 //    đánh số 1..N theo thứ tự nộp. Ảnh điện thoại được xoay đúng chiều theo EXIF, thu nhỏ vừa đủ đọc.
 //    AI nhận đúng các ảnh này (kèm nhãn "TRANG k") nên tọa độ AI trả về khớp với ảnh ta vẽ lên.
 // 2) renderGradedPages(): vẽ lên từng trang theo THỨ TỰ ĐÚNG (AI sắp xếp lại nếu học sinh chụp lộn trang):
-//    ✓ xanh / ~ cam / ✗ đỏ cạnh từng ý kèm điểm, khoanh + gạch đỏ chỗ sai kèm số thứ tự lỗi,
-//    điểm tổng ở đầu trang đầu. Lưu JPEG vào uploads/graded.
+//    kiểu giáo viên chấm bút đỏ (#E8001C), chữ nghiêng viết tay, đặt chữ vào chỗ trống không đè bài làm,
+//    điểm tổng khoanh tròn góc trên phải trang 1, điểm từng bài khoanh lề trái, lời phê cuối bài.
 const fs = require('fs');
 const path = require('path');
 const { createCanvas, loadImage, GlobalFonts } = require('@napi-rs/canvas');
@@ -14,19 +14,36 @@ const MAX_EDGE = 2000;       // cạnh dài tối đa của 1 trang gửi AI (đ
 const PDF_RENDER_WIDTH = 1600;
 const GRADED_DIR = path.join(__dirname, '../../uploads/graded');
 
-// Font cho chữ vẽ lên ảnh: chọn font hệ thống ĐỦ dấu tiếng Việt (ể, ọ, ấ...). Máy chủ không có font
-// nào như vậy → chữ trên ảnh tự bỏ dấu (vẫn đọc được, không hiện ô vuông). Thêm font: đặt file .ttf
-// vào thư mục trong biến GRADING_FONT_DIR.
+// Font cho chữ vẽ lên ảnh: ưu tiên font viết tay có dấu tiếng Việt, không có thì dùng font hệ thống + italic.
+// Máy chủ không có font nào đủ dấu → tự bỏ dấu. Thêm font: đặt file .ttf vào thư mục trong biến GRADING_FONT_DIR.
 const VI_FONTS = ['Arial', 'Segoe UI', 'DejaVu Sans', 'Noto Sans', 'Liberation Sans', 'Roboto', 'Open Sans', 'Ubuntu', 'Tahoma'];
+const HAND_FONTS = ['Patrick Hand', 'Pangolin', 'Itim', 'Segoe Print', 'Ink Free', 'Comic Sans MS'];
+function hasViGlyphs(family) {
+  try {
+    const c = createCanvas(36, 36);
+    const g = c.getContext('2d');
+    const snap = (ch) => {
+      g.clearRect(0, 0, 36, 36);
+      g.fillStyle = '#000';
+      g.font = `italic 24px "${family}"`;
+      g.fillText(ch, 4, 28);
+      return Buffer.from(g.getImageData(0, 0, 36, 36).data).toString('base64');
+    };
+    const tofu = snap('\uFFFF');
+    return ['ế', 'ộ', 'ử', 'ầ', 'đ'].every((ch) => snap(ch) !== tofu);
+  } catch { return false; }
+}
 let FONT = null;
+let PEN_FONT = null;
 try {
   if (process.env.GRADING_FONT_DIR) GlobalFonts.loadFontsFromDir(process.env.GRADING_FONT_DIR);
   const have = new Set(GlobalFonts.families.map((f) => f.family));
-  FONT = VI_FONTS.find((f) => have.has(f)) || null;
-} catch { FONT = null; }
-const FONT_CSS = FONT ? `"${FONT}"` : 'sans-serif';
+  FONT = VI_FONTS.find((f) => have.has(f) && hasViGlyphs(f)) || VI_FONTS.find((f) => have.has(f)) || null;
+  PEN_FONT = HAND_FONTS.find((f) => have.has(f) && hasViGlyphs(f)) || FONT;
+} catch { FONT = null; PEN_FONT = null; }
+const PEN_FONT_CSS = PEN_FONT ? `"${PEN_FONT}"` : 'sans-serif';
 // Không có font tiếng Việt → bỏ dấu ("Điểm" → "Diem")
-const txt = (s) => (FONT ? String(s) : String(s).normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D'));
+const txt = (s) => (PEN_FONT ? String(s) : String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/đ/g, 'd').replace(/Đ/g, 'D'));
 
 // ── EXIF orientation (ảnh chụp điện thoại) ────────────────────────────────────────────
 function jpegOrientation(buf) {
@@ -182,8 +199,9 @@ function preparePages(filePaths) {
   });
 }
 
-// ── Vẽ kết quả chấm ───────────────────────────────────────────────────────────────────
-const COLORS = { correct: '#1B8A2E', partial: '#E07000', wrong: '#D50000', missing: '#D50000' };
+// ── Vẽ kết quả chấm (bút đỏ giáo viên) ────────────────────────────────────────────────
+const RED = '#E8001C';
+const INK_CELL = 8;
 
 // Đổi box_2d [ymin, xmin, ymax, xmax] (thang 0..1000, theo ảnh GỐC) sang tọa độ của ảnh sau khi xoay
 // `deg` độ theo chiều kim đồng hồ. Box sai định dạng → trả nguyên để boxToRect tự loại.
@@ -220,133 +238,515 @@ function boxToRect(box, W, H) {
   return { x: (x0 / 1000) * W, y: (y0 / 1000) * H, w: ((x1 - x0) / 1000) * W, h: ((y1 - y0) / 1000) * H };
 }
 
-function drawCheck(g, x, y, s, color) {
-  g.save();
-  g.strokeStyle = color; g.lineWidth = Math.max(3, s * 0.14); g.lineCap = 'round'; g.lineJoin = 'round';
-  g.beginPath(); g.moveTo(x, y + s * 0.55); g.lineTo(x + s * 0.38, y + s * 0.9); g.lineTo(x + s, y + s * 0.1); g.stroke();
-  g.restore();
-}
-function drawCross(g, x, y, s, color) {
-  g.save();
-  g.strokeStyle = color; g.lineWidth = Math.max(3, s * 0.14); g.lineCap = 'round';
-  g.beginPath(); g.moveTo(x + s * 0.1, y + s * 0.1); g.lineTo(x + s * 0.9, y + s * 0.9);
-  g.moveTo(x + s * 0.9, y + s * 0.1); g.lineTo(x + s * 0.1, y + s * 0.9); g.stroke();
-  g.restore();
-}
-function drawPartial(g, x, y, s, color) {
-  g.save();
-  g.strokeStyle = color; g.lineWidth = Math.max(3, s * 0.13); g.lineCap = 'round';
-  g.beginPath(); g.arc(x + s / 2, y + s / 2, s * 0.42, 0, Math.PI * 2); g.stroke();
-  g.beginPath(); g.moveTo(x + s * 0.25, y + s * 0.5); g.lineTo(x + s * 0.75, y + s * 0.5); g.stroke();
-  g.restore();
-}
-function label(g, raw, x, y, size, color) {
-  const text = txt(raw);
-  g.save();
-  g.font = `bold ${Math.round(size)}px ${FONT_CSS}`;
-  const w = g.measureText(text).width;
-  g.fillStyle = 'rgba(255,255,255,0.85)';
-  g.fillRect(x - 3, y - size * 0.95, w + 6, size * 1.25);
-  g.fillStyle = color;
-  g.fillText(text, x, y);
-  g.restore();
-  return w;
-}
 const fmt = (n) => String(Math.round(Number(n) * 100) / 100).replace('.', ',');
 
-// pages: kết quả preparePages. final: { page_order, page_rotation, items[] } đã chuẩn hóa (xem aiGrading.normalizeResult).
+// Góc nghiêng nhẹ cố định theo vị trí (−3°…−1°), không dùng Math.random
+function tiltAngle(x, y, maxDeg = 3) {
+  const span = Math.max(0, (maxDeg - 1) * 10);
+  const h = span > 0 ? Math.abs(Math.round(x * 7 + y * 13)) % (Math.round(span) + 1) : 0;
+  return (-maxDeg + h * 0.1) * (Math.PI / 180);
+}
+
+function penFont(size, bold = false) {
+  return `italic ${bold ? 'bold ' : ''}${Math.round(size)}px ${PEN_FONT_CSS}`;
+}
+
+function measurePen(g, raw, size, bold = false) {
+  const text = txt(raw);
+  g.save();
+  g.font = penFont(size, bold);
+  const w = Math.ceil(g.measureText(text).width) + 6;
+  g.restore();
+  return { text, w, h: Math.ceil(size * 1.25) };
+}
+
+function drawPenText(g, raw, x, y, size, bold = false, maxTiltDeg = 3) {
+  const text = txt(raw);
+  const angle = tiltAngle(x, y, maxTiltDeg);
+  g.save();
+  g.font = penFont(size, bold);
+  g.fillStyle = RED;
+  g.textBaseline = 'top';
+  g.translate(x, y);
+  g.rotate(angle);
+  g.fillText(text, 0, 0);
+  g.restore();
+}
+
+function drawCenteredPenText(g, raw, cx, cy, size, bold = false) {
+  const text = txt(raw);
+  g.save();
+  g.font = penFont(size, bold);
+  g.fillStyle = RED;
+  g.textAlign = 'center';
+  g.textBaseline = 'middle';
+  g.translate(cx, cy);
+  g.rotate(tiltAngle(cx, cy));
+  g.fillText(text, 0, 0);
+  g.restore();
+}
+
+function setPenStroke(g, lw) {
+  g.strokeStyle = RED;
+  g.lineWidth = lw;
+  g.lineCap = 'round';
+  g.lineJoin = 'round';
+}
+
+// Gạch ngang qua đáp án sai (objective)
+function drawStrike(g, r, lw) {
+  g.save();
+  setPenStroke(g, lw);
+  g.beginPath();
+  g.moveTo(r.x - 2, r.y + r.h * 0.56);
+  g.quadraticCurveTo(r.x + r.w * 0.5, r.y + r.h * 0.44, r.x + r.w + 2, r.y + r.h * 0.46);
+  g.stroke();
+  g.restore();
+}
+
+// Gạch chéo qua vùng bỏ trống (missing)
+function drawSlash(g, r, lw) {
+  g.save();
+  setPenStroke(g, lw);
+  g.beginPath();
+  g.moveTo(r.x + r.w * 0.08, r.y + r.h * 0.92);
+  g.lineTo(r.x + r.w * 0.92, r.y + r.h * 0.08);
+  g.stroke();
+  g.restore();
+}
+
+// Gạch chân dưới chỗ sai (essay error)
+function drawUnderline(g, r, lw) {
+  g.save();
+  setPenStroke(g, lw);
+  const y = r.y + r.h + Math.max(2, lw * 0.55);
+  g.beginPath();
+  g.moveTo(r.x, y + 1);
+  g.quadraticCurveTo(r.x + r.w * 0.5, y - 1.5, r.x + r.w, y + 0.5);
+  g.stroke();
+  g.restore();
+}
+
+// Khoanh tròn / elip kiểu bút tay (điểm tổng & điểm từng bài)
+function drawCircle(g, cx, cy, rx, ry, lw) {
+  g.save();
+  setPenStroke(g, lw);
+  g.translate(cx, cy);
+  g.rotate(tiltAngle(cx, cy));
+  g.beginPath();
+  const steps = 40;
+  for (let i = 0; i <= steps; i++) {
+    const t = -0.3 + (i / steps) * Math.PI * 2.12;
+    const wobble = 1 + 0.025 * Math.sin(t * 2 + 0.7);
+    const px = Math.cos(t) * rx * wobble;
+    const py = Math.sin(t) * ry * wobble;
+    if (i === 0) g.moveTo(px, py);
+    else g.lineTo(px, py);
+  }
+  g.stroke();
+  g.restore();
+}
+
+function wrapText(g, raw, size, maxW, bold = false) {
+  const words = txt(raw).split(/\s+/).filter(Boolean);
+  if (!words.length) return [];
+  g.save();
+  g.font = penFont(size, bold);
+  const lines = [];
+  let cur = words[0];
+  for (let i = 1; i < words.length; i++) {
+    const next = `${cur} ${words[i]}`;
+    if (g.measureText(next).width <= maxW) cur = next;
+    else { lines.push(cur); cur = words[i]; }
+  }
+  lines.push(cur);
+  g.restore();
+  return lines;
+}
+
+// Dựng bản đồ mực lưới ô ~8px: độ sáng < 150 = có mực, ô có > 4% điểm mực = ô bận
+function buildInkMap(g, W, H) {
+  const cols = Math.ceil(W / INK_CELL);
+  const rows = Math.ceil(H / INK_CELL);
+  const data = g.getImageData(0, 0, W, H).data;
+  const busy = new Uint8Array(cols * rows);
+  for (let cy = 0; cy < rows; cy++) {
+    const y0 = cy * INK_CELL;
+    const y1 = Math.min(H, y0 + INK_CELL);
+    for (let cx = 0; cx < cols; cx++) {
+      const x0 = cx * INK_CELL;
+      const x1 = Math.min(W, x0 + INK_CELL);
+      const total = (x1 - x0) * (y1 - y0);
+      let ink = 0;
+      for (let py = y0; py < y1; py++) {
+        let idx = (py * W + x0) * 4;
+        for (let px = x0; px < x1; px++, idx += 4) {
+          const lum = (data[idx] * 77 + data[idx + 1] * 150 + data[idx + 2] * 29) >> 8;
+          if (lum < 150) ink += 1;
+        }
+      }
+      if (ink > total * 0.04) busy[cy * cols + cx] = 1;
+    }
+  }
+  const stride = cols + 1;
+  const pref = new Int32Array((rows + 1) * stride);
+  for (let cy = 0; cy < rows; cy++) {
+    let rowSum = 0;
+    const bOff = cy * cols;
+    const pPrev = cy * stride;
+    const pCur = (cy + 1) * stride;
+    for (let cx = 0; cx < cols; cx++) {
+      rowSum += busy[bOff + cx];
+      pref[pCur + cx + 1] = pref[pPrev + cx + 1] + rowSum;
+    }
+  }
+  const isInkFree = (x, y, w, h) => {
+    const c0 = Math.max(0, Math.floor(x / INK_CELL));
+    const r0 = Math.max(0, Math.floor(y / INK_CELL));
+    const c1 = Math.min(cols, Math.ceil((x + w) / INK_CELL));
+    const r1 = Math.min(rows, Math.ceil((y + h) / INK_CELL));
+    if (c1 <= c0 || r1 <= r0) return true;
+    return (pref[r1 * stride + c1] - pref[r0 * stride + c1] - pref[r1 * stride + c0] + pref[r0 * stride + c0]) === 0;
+  };
+  return { cols, rows, busy, isInkFree };
+}
+
+function overlapsPlaced(x, y, w, h, placed, gap = 4) {
+  for (const p of placed) {
+    if (x < p.x + p.w + gap && x + w + gap > p.x && y < p.y + p.h + gap && y + h + gap > p.y) return true;
+  }
+  return false;
+}
+
+// Tìm hình chữ nhật w×h không đè mực và không chồng placed, gần (preferX, preferY) nhất:
+// thử phải cùng dòng trước, rồi trái, rồi lên/xuống dần (bán kính tối đa ~25% chiều cao trang).
+function findSpot(inkMap, W, H, w, h, preferX, preferY, placed) {
+  const pad = 4;
+  const px = Math.max(pad, Math.min(W - w - pad, preferX));
+  const py = Math.max(pad, Math.min(H - h - pad, preferY));
+  const ok = (x, y) => (
+    x >= pad && y >= pad && x + w <= W - pad && y + h <= H - pad
+    && inkMap.isInkFree(x, y, w, h)
+    && !overlapsPlaced(x, y, w, h, placed)
+  );
+  if (ok(px, py)) return { x: px, y: py };
+
+  const step = INK_CELL;
+  const maxR = Math.round(H * 0.25);
+  // Cùng dòng: phải trước, rồi trái
+  for (let dx = step; dx <= maxR; dx += step) {
+    if (ok(px + dx, py)) return { x: px + dx, y: py };
+  }
+  for (let dx = step; dx <= maxR; dx += step) {
+    if (ok(px - dx, py)) return { x: px - dx, y: py };
+  }
+  // Mở rộng lên/xuống dần
+  for (let dy = step; dy <= maxR; dy += step) {
+    const maxDx = Math.floor(Math.sqrt(maxR * maxR - dy * dy));
+    for (const sy of [dy, -dy]) {
+      const y = py + sy;
+      if (y < pad || y + h > H - pad) continue;
+      if (ok(px, y)) return { x: px, y };
+      for (let dx = step; dx <= maxDx; dx += step) {
+        if (ok(px + dx, y)) return { x: px + dx, y };
+        if (ok(px - dx, y)) return { x: px - dx, y };
+      }
+    }
+  }
+  return { x: px, y: py };
+}
+
+function inferGroup(it) {
+  if (it.group && String(it.group).trim()) return String(it.group).trim();
+  const s = String(it.short || '').trim();
+  const mObj = s.match(/^(TN|ĐS|DS|TLN)/i);
+  if (mObj) return mObj[1].toUpperCase();
+  const mRoman = s.match(/^([IVX]+)[.\s]/i);
+  if (mRoman) return `B${mRoman[1].toUpperCase()}`;
+  const mNum = s.match(/(\d+)/);
+  if (mNum) return `B${mNum[1]}`;
+  return s.slice(0, 6) || 'B1';
+}
+
+// Tìm dải trống lớn nhất phía dưới trang (không đè mực học sinh và các nhãn đã đặt)
+function findBottomFreeBand(inkMap, placed, W, H, marginX) {
+  const startRow = Math.floor((H * 0.35) / INK_CELL);
+  const x0 = marginX;
+  const bw = W - marginX * 2;
+  let bestY = H, bestH = 0;
+  let runStart = -1;
+  for (let ry = startRow; ry < inkMap.rows; ry++) {
+    const y = ry * INK_CELL;
+    const h = Math.min(INK_CELL, H - y);
+    const free = inkMap.isInkFree(x0, y, bw, h) && !overlapsPlaced(x0, y, bw, h, placed, 6);
+    if (free) {
+      if (runStart < 0) runStart = y;
+    } else if (runStart >= 0) {
+      const rh = y - runStart;
+      if (rh > bestH) { bestY = runStart; bestH = rh; }
+      runStart = -1;
+    }
+  }
+  if (runStart >= 0) {
+    const rh = H - 8 - runStart;
+    if (rh > bestH) { bestY = runStart; bestH = rh; }
+  }
+  return { y: bestY, h: bestH };
+}
+
+// pages: kết quả preparePages. final: { page_order, page_rotation, items[], teacher_comment, illegible_pages... }.
 // page_rotation[i] = số độ xoay (theo chiều kim đồng hồ) để trang gốc i+1 đứng thẳng — ảnh chụp ngang/lộn ngược
 // mà không có EXIF được xoay lại ở đây; tọa độ AI trả (theo ảnh gốc) được đổi theo.
-// opts: { prefix (tên file), score, maxScore }. Trả về [{ name, page (chỉ số trang gốc), file, filePage }].
+// opts: { prefix, score, maxScore, header? }. Trả về [{ name, page (chỉ số trang gốc), file, filePage, rotate? }].
 async function renderGradedPages(pages, final, opts = {}) {
   if (!pages || pages.length === 0) return [];
   fs.mkdirSync(GRADED_DIR, { recursive: true });
   const order = Array.isArray(final.page_order) ? final.page_order : pages.map((p) => p.index);
+  const orderedPages = order.map((idx) => pages.find((p) => p.index === idx)).filter(Boolean);
+  if (orderedPages.length === 0) return [];
+
+  const items = final.items || [];
+  const header = opts.header || null;
+  const total = header && header.total != null ? Number(header.total) : (opts.score != null ? Number(opts.score) : null);
+  const totalMax = header && header.totalMax != null ? Number(header.totalMax) : (opts.maxScore != null ? Number(opts.maxScore) : null);
+  const autoParts = (header && Array.isArray(header.autoParts)) ? header.autoParts : [];
+  const illegiblePages = new Set(Array.isArray(final.illegible_pages) ? final.illegible_pages : []);
+
+  // Gom nhóm theo bài (group) để tính điểm từng bài + dòng chi tiết trang 1
+  const groupOrder = [];
+  const groupMap = new Map();
+  for (const it of items) {
+    const gName = inferGroup(it);
+    if (!groupMap.has(gName)) {
+      const entry = { name: gName, points: 0, max: 0, hasEssay: false, hasIllegible: false, firstEssayItem: null };
+      groupMap.set(gName, entry);
+      groupOrder.push(entry);
+    }
+    const gr = groupMap.get(gName);
+    gr.points += Number(it.points) || 0;
+    gr.max += Number(it.max_points) || 0;
+    if (it.kind !== 'objective') {
+      gr.hasEssay = true;
+      if (it.illegible) gr.hasIllegible = true;
+      if (!gr.firstEssayItem && it.page && boxToRect(it.box_2d, 1000, 1000)) {
+        gr.firstEssayItem = it;
+      }
+    }
+  }
+
+  // CỘNG HAI LẦN: kiểm tra tổng theo group và tổng theo từng ý
+  const autoSum = autoParts.reduce((a, p) => a + (Number(p.points) || 0), 0);
+  const sumByGroups = autoSum + groupOrder.reduce((a, gr) => a + gr.points, 0);
+  const sumByItems = autoSum + items.reduce((a, it) => a + (Number(it.points) || 0), 0);
+  if (Math.abs(sumByGroups - sumByItems) > 0.001) {
+    console.warn(`[grading-pages] lệch tổng: theo group=${sumByGroups}, theo từng ý=${sumByItems}`);
+  }
+
   const out = [];
-  for (let k = 0; k < order.length; k++) {
-    const page = pages.find((p) => p.index === order[k]);
-    if (!page) continue;
+  let errNo = 0;
+  for (let k = 0; k < orderedPages.length; k++) {
+    const page = orderedPages[k];
     const img = await loadImage(page.jpeg);
     const rot = Array.isArray(final.page_rotation) ? Number(final.page_rotation[page.index - 1]) || 0 : 0;
-    const c = rotatedCanvas(img, rot);
+    let c = rotatedCanvas(img, rot);
     const W = c.width, H = c.height;
     const g = c.getContext('2d');
     const rectOf = (box) => boxToRect(rotateBox(box, rot), W, H);
-    const s = Math.max(26, Math.round(Math.min(W, H) * 0.035)); // cỡ dấu ✓/✗
-    const fs1 = Math.max(18, Math.round(s * 0.62));            // cỡ chữ nhãn
+    const s = Math.max(26, Math.round(Math.min(W, H) * 0.035));
+    const lw = Math.max(2, s * 0.09);
+    const fs1 = Math.max(18, Math.round(s * 0.62));
 
-    // Điểm tổng ở đầu trang đầu tiên (như giáo viên ghi điểm)
-    if (k === 0 && opts.score != null) {
-      label(g, `Điểm: ${fmt(opts.score)}/${fmt(opts.maxScore)}`, 16, fs1 * 1.6 + 6, fs1 * 1.6, COLORS.wrong);
-      // Ý không có trên ảnh để đánh dấu: học sinh không làm, hoặc bị trừ điểm mà không định vị được
-      const items = final.items || [];
-      const validBox = (it) => it.page && boxToRect(it.box_2d, 1000, 1000);
-      const notDone = items.filter((it) => it.status === 'missing').map((it) => `${it.short} (0/${fmt(it.max_points)})`);
-      const unplaced = items.filter((it) => (it.status === 'partial' || it.status === 'wrong') && !validBox(it))
-        .map((it) => `${it.short} (${fmt(it.points)}/${fmt(it.max_points)})`);
-      let ly = fs1 * 1.6 + 6 + fs1 * 1.4;
-      if (notDone.length) { label(g, `Không làm: ${notDone.join(', ')}`, 16, ly, fs1 * 0.85, COLORS.wrong); ly += fs1 * 1.2; }
-      if (unplaced.length) label(g, `Bị trừ điểm (xem chi tiết): ${unplaced.join(', ')}`, 16, ly, fs1 * 0.85, COLORS.partial);
-    }
-    // Số trang đã sắp xếp (góc phải trên)
-    label(g, `Trang ${k + 1}/${order.length}`, W - fs1 * 6.5, fs1 + 8, fs1 * 0.8, '#555');
+    // Dựng bản đồ mực trước khi vẽ bút đỏ
+    const inkMap = buildInkMap(g, W, H);
+    const placed = [];
 
-    let errNo = 0;
-    const placed = []; // tránh dấu chồng lên nhau
-    for (const it of final.items || []) {
-      // Gạch / khoanh chỗ sai
-      for (const er of it.errors || []) {
-        if (er.page !== page.index) continue;
-        const r = rectOf(er.box_2d);
-        if (!r) continue;
-        errNo += 1;
-        er.mark_no = errNo; // để danh sách lý do ghi "(1)", "(2)"... khớp số trên ảnh
-        g.save();
-        g.strokeStyle = COLORS.wrong; g.lineWidth = Math.max(3, s * 0.1);
-        // khoanh đỏ (elip) quanh chỗ sai — không gạch đè lên chữ để vẫn đọc được bài làm
-        g.beginPath();
-        g.ellipse(r.x + r.w / 2, r.y + r.h / 2, r.w / 2 + s * 0.35, r.h / 2 + s * 0.3, 0, 0, Math.PI * 2);
-        g.stroke();
-        // gạch chân dưới chỗ sai
-        g.beginPath(); g.moveTo(r.x, r.y + r.h + s * 0.45); g.lineTo(r.x + r.w, r.y + r.h + s * 0.45); g.stroke();
-        // số thứ tự lỗi trong vòng tròn
-        const cx = Math.max(s * 0.5, r.x - s * 0.95), cy = Math.max(s * 0.5, r.y);
-        g.fillStyle = COLORS.wrong; g.beginPath(); g.arc(cx, cy, s * 0.42, 0, Math.PI * 2); g.fill();
-        g.fillStyle = '#fff'; g.font = `bold ${Math.round(s * 0.5)}px ${FONT_CSS}`; g.textAlign = 'center'; g.textBaseline = 'middle';
-        g.fillText(String(errNo), cx, cy + 1);
-        g.restore();
-        if (er.note) {
-          const note = String(er.note).slice(0, 70);
-          const ty = Math.min(H - 6, r.y + r.h + s * 0.45 + fs1 * 1.15);
-          label(g, `(${errNo}) ${note}`, Math.max(4, Math.min(r.x, W - fs1 * 0.5 * note.length - 40)), ty, fs1 * 0.8, COLORS.wrong);
+    const placeText = (raw, size, preferX, preferY, bold = false, maxTiltDeg = 3) => {
+      const m = measurePen(g, raw, size, bold);
+      const pos = findSpot(inkMap, W, H, m.w, m.h, preferX, preferY, placed);
+      placed.push({ x: pos.x, y: pos.y, w: m.w, h: m.h });
+      drawPenText(g, raw, pos.x, pos.y, size, bold, maxTiltDeg);
+      return { ...pos, w: m.w, h: m.h };
+    };
+
+    // ── Trang 1: điểm tổng khoanh tròn góc trên phải + dòng chi tiết + Không làm ──
+    if (k === 0 && total != null) {
+      const scoreSize = Math.round(s * 1.9);
+      const scoreText = fmt(total);
+      const sm = measurePen(g, scoreText, scoreSize, true);
+      const rx = Math.max(sm.w * 0.68, scoreSize * 0.85);
+      const ry = Math.max(sm.h * 0.68, scoreSize * 0.72);
+      const circW = Math.ceil(rx * 2 + lw * 4);
+      const circH = Math.ceil(ry * 2 + lw * 4);
+      const circPos = findSpot(inkMap, W, H, circW, circH, W - circW - 24, 16, placed);
+      placed.push({ x: circPos.x, y: circPos.y, w: circW, h: circH });
+      const cx = circPos.x + circW / 2;
+      const cy = circPos.y + circH / 2;
+      drawCircle(g, cx, cy, rx, ry, Math.max(3, lw * 1.15));
+      drawCenteredPenText(g, scoreText, cx, cy, scoreSize, true);
+
+      // Dòng chi tiết ngay dưới điểm tổng
+      const detailSize = Math.max(16, Math.round(fs1 * 0.88));
+      const detailMaxW = Math.min(W * 0.48, Math.max(360, W - 40));
+      let curY = circPos.y + circH + 10;
+
+      const parts = [
+        ...groupOrder.map((gr) => ({ label: gr.name, points: gr.points })),
+        ...autoParts.map((p) => ({ label: p.label, points: p.points })),
+      ];
+      if (parts.length > 0) {
+        let detailStr = `${parts.map((p) => `${p.label}: ${fmt(p.points)}`).join(' + ')} = ${fmt(sumByGroups)}`;
+        if (Math.abs(sumByGroups - total) > 0.001) {
+          detailStr += totalMax != null ? ` → ${fmt(total)}/${fmt(totalMax)}` : ` → ${fmt(total)}`;
+        }
+        const dLines = wrapText(g, detailStr, detailSize, detailMaxW);
+        for (const ln of dLines) {
+          const lm = measurePen(g, ln, detailSize);
+          const pos = placeText(ln, detailSize, W - lm.w - 20, curY, false, 1.5);
+          curY = Math.max(curY + lm.h + 8, pos.y + pos.h + 8);
         }
       }
-      // Dấu đúng/sai + điểm của ý
+
+      // Dòng thứ hai: ý missing không có box_2d
+      const missingNoBox = items.filter((it) => it.status === 'missing' && !(it.page && boxToRect(it.box_2d, 1000, 1000)));
+      if (missingNoBox.length > 0) {
+        const missStr = `Không làm: ${missingNoBox.map((it) => it.short || inferGroup(it)).join(', ')}`;
+        const mLines = wrapText(g, missStr, detailSize, detailMaxW);
+        for (const ln of mLines) {
+          const lm = measurePen(g, ln, detailSize);
+          const pos = placeText(ln, detailSize, W - lm.w - 20, curY, false, 1.5);
+          curY = Math.max(curY + lm.h + 8, pos.y + pos.h + 8);
+        }
+      }
+    }
+
+    // Trang không đọc được → "?" to ở góc trên phải
+    if (illegiblePages.has(page.index)) {
+      const qSize = Math.round(s * 2.0);
+      const qm = measurePen(g, '?', qSize, true);
+      placeText('?', qSize, W - qm.w - 24, 24, true);
+    }
+
+    // ── Vẽ từng lỗi và từng ý trên trang ──
+    for (const it of items) {
+      const isObj = it.kind === 'objective';
+
+      // Lỗi chi tiết của ý tự luận: gạch chân chỗ sai + ghi "→ {fix}" vào chỗ trống gần đó
+      if (!isObj) {
+        for (const er of it.errors || []) {
+          if (er.page !== page.index) continue;
+          const r = rectOf(er.box_2d);
+          if (!r) continue;
+          errNo += 1;
+          er.mark_no = errNo;
+          drawUnderline(g, r, lw);
+          const fixRaw = String(er.fix || '').trim() || String(er.note || '').trim().slice(0, 30);
+          if (fixRaw) {
+            const fixSize = Math.max(16, Math.round(fs1 * 0.88));
+            const fm = measurePen(g, `→ ${fixRaw}`, fixSize);
+            placeText(`→ ${fixRaw}`, fixSize, r.x + r.w + 8, r.y + (r.h - fm.h) / 2, false, 2);
+          }
+        }
+      }
+
       if (it.page !== page.index) continue;
       const r = rectOf(it.box_2d);
       if (!r) continue;
-      const color = COLORS[it.status] || COLORS.partial;
-      // Dấu vừa với chiều cao dòng của ý (các câu trắc nghiệm nằm sát nhau) và căn giữa theo dòng đó
-      const si = Math.round(Math.min(s, Math.max(18, r.h * 0.9)));
-      const fi = Math.max(14, Math.round(si * 0.62));
-      const text = `${it.short || ''} ${fmt(it.points)}/${fmt(it.max_points)}`.trim();
-      g.save(); g.font = `bold ${fi}px ${FONT_CSS}`; const tw = g.measureText(txt(text)).width; g.restore();
-      const w = si * 1.15 + tw + 8;
-      let x = Math.min(W - w - 4, r.x + r.w + si * 0.4);
-      // Ý ngắn (1 dòng) → căn giữa dòng; ý dài nhiều dòng → đặt ở dòng đầu của lời giải
-      let y = Math.max(2, r.h <= si * 2.2 ? r.y + (r.h - si) / 2 : r.y);
-      // Trùng chỗ với dấu đã vẽ → dịch sang PHẢI (giữ đúng dòng); hết chỗ mới xuống dưới
-      for (let guard = 0; guard < 20; guard++) {
-        const hit = placed.find((p) => x < p.x + p.w && x + w > p.x && y < p.y + p.h && y + si > p.y);
-        if (!hit) break;
-        if (hit.x + hit.w + 6 + w <= W) x = hit.x + hit.w + 6;
-        else { x = Math.min(W - w - 4, r.x + r.w + si * 0.4); y = hit.y + hit.h + 2; }
+
+      if (isObj) {
+        // Ý objective: đúng → không ghi gì; sai → gạch ngang + ghi correct_answer; missing → gạch chéo + ghi correct_answer
+        if (it.illegible) {
+          const qSize = Math.max(20, Math.round(Math.min(s * 1.1, Math.max(20, r.h * 1.05))));
+          placeText('?', qSize, r.x + r.w + 6, r.y + (r.h - qSize * 1.25) / 2, true);
+        } else if (it.status === 'correct') {
+          // Không ghi gì
+        } else {
+          if (it.status === 'missing') drawSlash(g, r, lw);
+          else drawStrike(g, r, lw);
+          const ans = String(it.correct_answer || '').trim();
+          if (ans) {
+            const ansSize = Math.max(16, Math.min(fs1, Math.round(r.h * 0.85)));
+            const am = measurePen(g, ans, ansSize, true);
+            placeText(ans, ansSize, r.x + r.w + 6, r.y + (r.h - am.h) / 2, true);
+          }
+        }
+      } else {
+        // Ý tự luận (essay)
+        const si = Math.round(Math.min(s, Math.max(18, r.h * 0.9)));
+        const anchorY = r.h <= si * 2.2 ? r.y + (r.h - si) / 2 : r.y;
+        if (it.illegible) {
+          const qSize = Math.round(s * 1.2);
+          placeText('?', qSize, r.x + r.w + 8, anchorY, true);
+        } else if (it.status === 'correct') {
+          const dSize = Math.max(20, Math.round(s * 0.95));
+          placeText('đ', dSize, r.x + r.w + 8, anchorY, false);
+        } else if (it.status === 'missing') {
+          drawSlash(g, r, lw);
+          const zSize = Math.max(18, Math.round(fs1 * 0.95));
+          placeText('0', zSize, r.x + r.w + 8, anchorY, false);
+        } else {
+          // partial / wrong: ghi điểm ý nhỏ cạnh ý (vd "0,5")
+          const ptSize = Math.max(16, Math.round(fs1 * 0.88));
+          placeText(fmt(it.points), ptSize, r.x + r.w + 8, anchorY, false);
+        }
       }
-      placed.push({ x, y, w, h: si });
-      if (it.status === 'correct') drawCheck(g, x, y, si, color);
-      else if (it.status === 'partial') drawPartial(g, x, y, si, color);
-      else drawCross(g, x, y, si, color);
-      label(g, text, x + si * 1.15, y + si * 0.78, fi, color);
+    }
+
+    // ── Điểm từng BÀI (essay group): khoanh tròn ở lề trái ngang ý đầu tiên của group ──
+    for (const gr of groupOrder) {
+      if (!gr.hasEssay || !gr.firstEssayItem) continue;
+      if (gr.firstEssayItem.page !== page.index) continue;
+      const r = rectOf(gr.firstEssayItem.box_2d);
+      if (!r) continue;
+      const gText = gr.hasIllegible ? '?' : fmt(gr.points);
+      const gSize = Math.max(20, Math.round(s * 0.88));
+      const gm = measurePen(g, gText, gSize, true);
+      const rx = Math.max(gm.w * 0.7, gSize * 0.72);
+      const ry = Math.max(gm.h * 0.68, gSize * 0.68);
+      const cw = Math.ceil(rx * 2 + lw * 3);
+      const ch = Math.ceil(ry * 2 + lw * 3);
+      // Lề trái ngang ý đầu tiên; lề trái quá hẹp → đặt lề phải
+      const preferX = r.x >= cw + 14 ? Math.max(8, r.x - cw - 12) : Math.min(W - cw - 8, r.x + r.w + 14);
+      const preferY = Math.max(8, r.y + (Math.min(r.h, ch) - ch) / 2);
+      const pos = findSpot(inkMap, W, H, cw, ch, preferX, preferY, placed);
+      placed.push({ x: pos.x, y: pos.y, w: cw, h: ch });
+      const cx = pos.x + cw / 2;
+      const cy = pos.y + ch / 2;
+      drawCircle(g, cx, cy, rx, ry, lw);
+      drawCenteredPenText(g, gText, cx, cy, gSize, true);
+    }
+
+    // ── Cuối bài (trang cuối theo order): lời phê giáo viên viết tay đỏ ──
+    if (k === orderedPages.length - 1) {
+      const comment = String(final.teacher_comment || '').trim() || String(final.feedback || '').trim().slice(0, 160);
+      if (comment) {
+        const cSize = Math.max(20, Math.round(fs1 * 1.05));
+        const marginX = Math.round(W * 0.08);
+        const maxW = W - marginX * 2;
+        const lines = wrapText(g, comment, cSize, maxW);
+        const lineH = Math.ceil(cSize * 1.45);
+        const padY = Math.round(cSize * 0.8);
+        const needH = lines.length * lineH + padY * 2;
+        const band = findBottomFreeBand(inkMap, placed, W, H, marginX);
+
+        let targetG = g;
+        let startY;
+        if (band.h >= needH) {
+          startY = band.y + Math.min(48, Math.floor((band.h - needH) / 2)) + padY;
+        } else {
+          const extraH = needH + 24;
+          const c2 = createCanvas(W, H + extraH);
+          const g2 = c2.getContext('2d');
+          g2.fillStyle = '#fff';
+          g2.fillRect(0, 0, W, H + extraH);
+          g2.drawImage(c, 0, 0);
+          c = c2;
+          targetG = g2;
+          startY = H + 12 + padY;
+        }
+        lines.forEach((ln, idx) => {
+          drawPenText(targetG, ln, marginX, startY + idx * lineH, cSize, false, 1.4);
+        });
+      }
     }
 
     const name = `${opts.prefix || 'graded'}_${k + 1}.jpg`;

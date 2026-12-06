@@ -12,6 +12,8 @@ export type GradedReview = {
   used_fallback?: boolean;
   needs_teacher?: boolean;
   note?: string;
+  illegible?: { short: string; page: number }[]; // ý/trang AI không đọc được → "?" trên ảnh, chờ giáo viên xem lại
+  rubric_note?: string; // cách AI tự chia điểm khi hướng dẫn chấm thiếu điểm chi tiết
   comparison?: { question: string; run1_points: number; run2_points: number; final_points: number; analysis: string }[];
 };
 

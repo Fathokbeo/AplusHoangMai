@@ -87,11 +87,15 @@ const ITEM_SCHEMA = {
   properties: {
     question: { type: 'STRING', description: 'Tên ý đầy đủ, vd "Tự luận Bài I.1", "Tự luận Bài 3b", "TN câu 2"' },
     short: { type: 'STRING', description: 'Nhãn rất ngắn để vẽ lên ảnh, vd "I.1", "3b", "TN2"' },
+    group: { type: 'STRING', description: 'Tên bài/phần lớn chứa ý, dạng "B1", "B2", "TN", "ĐS", "TLN" (≤ 6 ký tự)' },
+    kind: { type: 'STRING', enum: ['objective', 'essay'], description: 'Loại ý: objective (trắc nghiệm, đúng/sai, trả lời ngắn) hoặc essay (tự luận)' },
     max_points: { type: 'NUMBER', description: 'Điểm tối đa của ý theo biểu điểm' },
     page: { type: 'INTEGER', description: 'Số TRANG (1..N) chứa bài làm ý này; 0 nếu học sinh không làm' },
     box_2d: { type: 'ARRAY', items: { type: 'INTEGER' }, description: '[ymin, xmin, ymax, xmax] thang 0-1000 bao phần bài làm ý này trên trang' },
     student_work: { type: 'STRING', description: 'Chép lại ngắn gọn học sinh đã viết gì cho ý này (hoặc "không làm")' },
     attempted: { type: 'BOOLEAN', description: 'Học sinh CÓ viết bài làm cho ý này trong ảnh không' },
+    illegible: { type: 'BOOLEAN', description: 'true nếu bài làm ý này không đọc được (mờ, nhòe, mất nét)' },
+    correct_answer: { type: 'STRING', description: 'Đáp án đúng ngắn của ý objective (vd "B", "Đ S Đ Đ", "0,5"); ý tự luận để rỗng ""' },
     reason: { type: 'STRING', description: 'Đối chiếu với đáp án/biểu điểm: đúng ở đâu, sai ở bước nào, vì sao trừ điểm' },
     errors: {
       type: 'ARRAY',
@@ -101,9 +105,10 @@ const ITEM_SCHEMA = {
           page: { type: 'INTEGER' },
           box_2d: { type: 'ARRAY', items: { type: 'INTEGER' } },
           note: { type: 'STRING', description: 'Ghi chú lỗi rất ngắn (≤ 12 từ)' },
+          fix: { type: 'STRING', description: 'Lời sửa ngắn ≤ 8 từ, ghi sau dấu "→" (vd "= -7/24"); để rỗng nếu không cần' },
         },
         required: ['page', 'box_2d', 'note'],
-        propertyOrdering: ['page', 'box_2d', 'note'],
+        propertyOrdering: ['page', 'box_2d', 'note', 'fix'],
       },
     },
     error_types: {
@@ -115,7 +120,7 @@ const ITEM_SCHEMA = {
     points: { type: 'NUMBER', description: 'Điểm đạt được của ý (0..max_points)' },
   },
   required: ['question', 'short', 'max_points', 'page', 'student_work', 'attempted', 'reason', 'status', 'points'],
-  propertyOrdering: ['question', 'short', 'max_points', 'page', 'box_2d', 'student_work', 'attempted', 'reason', 'errors', 'error_types', 'status', 'points'],
+  propertyOrdering: ['question', 'short', 'group', 'kind', 'max_points', 'page', 'box_2d', 'student_work', 'attempted', 'illegible', 'correct_answer', 'reason', 'errors', 'error_types', 'status', 'points'],
 };
 
 const GRADE_SCHEMA = {
@@ -135,12 +140,16 @@ const GRADE_SCHEMA = {
         propertyOrdering: ['page', 'rotate'],
       },
     },
+    illegible_pages: { type: 'ARRAY', items: { type: 'INTEGER' }, description: 'Các trang (chỉ số gốc 1..N) không đọc được' },
+    blank_pages: { type: 'ARRAY', items: { type: 'INTEGER' }, description: 'Các trang trắng / trang nháp không có bài làm' },
     rubric_total: { type: 'NUMBER', description: 'Tổng điểm GỐC theo biểu điểm của tất cả các ý trong phạm vi chấm' },
+    rubric_note: { type: 'STRING', description: 'Cách AI tự chia điểm khi HDC thiếu điểm chi tiết (để rỗng "" nếu theo đúng biểu điểm)' },
     items: { type: 'ARRAY', items: ITEM_SCHEMA },
     feedback: { type: 'STRING' },
+    teacher_comment: { type: 'STRING', description: 'Lời phê 1–2 câu cuối bài: một điểm mạnh và một điều cần cố gắng, giọng động viên (≤ 200 ký tự)' },
   },
-  required: ['page_rotation', 'page_order', 'rubric_total', 'items', 'feedback'],
-  propertyOrdering: ['page_rotation', 'page_order', 'rubric_total', 'items', 'feedback'],
+  required: ['page_rotation', 'page_order', 'rubric_total', 'items', 'feedback', 'teacher_comment'],
+  propertyOrdering: ['page_rotation', 'page_order', 'illegible_pages', 'blank_pages', 'rubric_total', 'rubric_note', 'items', 'feedback', 'teacher_comment'],
 };
 
 const REVIEW_SCHEMA = {
@@ -163,12 +172,16 @@ const REVIEW_SCHEMA = {
     },
     page_rotation: GRADE_SCHEMA.properties.page_rotation,
     page_order: GRADE_SCHEMA.properties.page_order,
+    illegible_pages: GRADE_SCHEMA.properties.illegible_pages,
+    blank_pages: GRADE_SCHEMA.properties.blank_pages,
     rubric_total: GRADE_SCHEMA.properties.rubric_total,
+    rubric_note: GRADE_SCHEMA.properties.rubric_note,
     items: GRADE_SCHEMA.properties.items,
     feedback: { type: 'STRING' },
+    teacher_comment: GRADE_SCHEMA.properties.teacher_comment,
   },
-  required: ['comparison', 'page_rotation', 'page_order', 'rubric_total', 'items', 'feedback'],
-  propertyOrdering: ['comparison', 'page_rotation', 'page_order', 'rubric_total', 'items', 'feedback'],
+  required: ['comparison', 'page_rotation', 'page_order', 'rubric_total', 'items', 'feedback', 'teacher_comment'],
+  propertyOrdering: ['comparison', 'page_rotation', 'page_order', 'illegible_pages', 'blank_pages', 'rubric_total', 'rubric_note', 'items', 'feedback', 'teacher_comment'],
 };
 
 // Lý do ngắn (≤ 70 ký tự) để ghi cạnh chỗ khoanh: ưu tiên câu nói về chỗ sai/thiếu
@@ -177,6 +190,21 @@ function shortReason(reason) {
   const hit = parts.find((s) => /sai|thiếu|nhầm|không|chưa|lỗi|trừ/i.test(s)) || parts[0] || 'Chưa đúng';
   const t = hit.replace(/\(\s*[-−+]?\s*\d+([.,]\d+)?\s*đ[^)]*\)/gi, '').replace(/\s+/g, ' ').trim();
   return t.length > 70 ? `${t.slice(0, 67)}…` : t;
+}
+
+// Suy nhóm bài/phần lớn từ nhãn ngắn khi AI không trả group ('5a'→'B5', 'I.2'→'BI', 'TN3'→'TN', 'Câu 2'→'B2')
+function inferGroup(short) {
+  const s = String(short || '').trim();
+  if (!s) return '';
+  if (/^TLN(?:\b|\d)/i.test(s)) return 'TLN';
+  if (/^TN(?:\b|\d)/i.test(s)) return 'TN';
+  if (/^(?:ĐS|DS|Đ\/S|D\/S)(?:\b|\d)/i.test(s)) return 'ĐS';
+  const body = s.replace(/^(?:Bài|Câu|B|C)\.?\s*/i, '');
+  const roman = body.match(/^([IVX]+)(?:[.\s)\-a-z0-9]|$)/);
+  if (roman) return `B${roman[1]}`.slice(0, 6);
+  const num = body.match(/^(\d+)/);
+  if (num) return `B${num[1]}`.slice(0, 6);
+  return s.slice(0, 6);
 }
 
 // Chuẩn hóa kết quả AI → items hợp lệ + điểm do SERVER cộng (không tin con số tổng AI tự ghi).
@@ -200,13 +228,20 @@ function normalizeResult(raw, maxScore, pageCount) {
       else if (pts <= 1e-9) status = 'wrong';
       else status = 'partial';
       const page = validPage(it.page) ? Number(it.page) : 0;
+      const short = String(it.short || it.question || '').slice(0, 14);
+      const group = String(it.group || '').trim().slice(0, 6) || inferGroup(short);
+      const kind = it.kind === 'objective' || it.kind === 'essay' ? it.kind : 'essay';
       return {
         question: String(it.question || it.short).slice(0, 100),
-        short: String(it.short || it.question || '').slice(0, 14),
+        short,
+        group,
+        kind,
         max_points: round2(max),
         points: round2(pts),
         status,
         attempted,
+        illegible: Boolean(it.illegible),
+        correct_answer: String(it.correct_answer || '').trim().slice(0, 20),
         student_work: String(it.student_work || '').slice(0, 400),
         reason: String(it.reason || '').slice(0, 700),
         page,
@@ -214,7 +249,12 @@ function normalizeResult(raw, maxScore, pageCount) {
         errors: (Array.isArray(it.errors) ? it.errors : [])
           .filter((e) => e && validPage(e.page) && Array.isArray(e.box_2d))
           .slice(0, 6)
-          .map((e) => ({ page: Number(e.page), box_2d: e.box_2d.slice(0, 4).map(Number), note: String(e.note || '').slice(0, 90) })),
+          .map((e) => ({
+            page: Number(e.page),
+            box_2d: e.box_2d.slice(0, 4).map(Number),
+            note: String(e.note || '').slice(0, 90),
+            fix: String(e.fix || '').trim().slice(0, 60),
+          })),
         error_types: status === 'correct' || status === 'missing' ? []
           : [...new Set((Array.isArray(it.error_types) ? it.error_types : []).filter((t) => ['TT', 'TB', 'DD', 'KT', 'KL'].includes(t)))],
       };
@@ -224,7 +264,7 @@ function normalizeResult(raw, maxScore, pageCount) {
     .map((it) => {
       if ((it.status === 'partial' || it.status === 'wrong') && it.errors.length === 0 && it.page
         && Array.isArray(it.box_2d) && it.box_2d.length === 4 && it.box_2d.every(Number.isFinite)) {
-        it.errors = [{ page: it.page, box_2d: it.box_2d.slice(), note: shortReason(it.reason), auto: true }];
+        it.errors = [{ page: it.page, box_2d: it.box_2d.slice(), note: shortReason(it.reason), fix: '', auto: true }];
       }
       return it;
     });
@@ -264,10 +304,17 @@ function normalizeResult(raw, maxScore, pageCount) {
     if (validPage(page) && Number.isFinite(deg)) rotation[page - 1] = deg;
   });
 
+  const illegiblePages = [...new Set((Array.isArray(raw && raw.illegible_pages) ? raw.illegible_pages : []).map(Number).filter(validPage))];
+  const blankPages = [...new Set((Array.isArray(raw && raw.blank_pages) ? raw.blank_pages : []).map(Number).filter(validPage))];
+
   return {
     score, sumMax, sumPts, rubricTotal, items, page_order: order, page_order_given: orderGiven,
     page_rotation: rotation, page_rotation_given: rawRot.length > 0,
     feedback: String((raw && raw.feedback) || '').slice(0, 1500),
+    rubric_note: String((raw && raw.rubric_note) || '').trim().slice(0, 400),
+    teacher_comment: String((raw && raw.teacher_comment) || '').trim().slice(0, 200),
+    illegible_pages: illegiblePages,
+    blank_pages: blankPages,
   };
 }
 
@@ -286,6 +333,8 @@ function toDetails(items) {
       points: it.points,
       max_points: it.max_points,
       label: it.short,              // nhãn ngắn của ý ("5a", "I.2") — để gom nhận xét "câu 5abc, 6b"
+      group: it.group,
+      illegible: it.illegible,
       error_types: it.error_types,  // TT/TB/DD/KT/KL — để nhận xét theo loại lỗi
     };
   });
@@ -345,6 +394,7 @@ async function gradeGroup(common, students) {
       const pages = subPaths.length ? await preparePages(subPaths) : [];
       S.push({
         i, idx: S.length + 1, pages, N: pages.length, annotatePrefix: st.annotatePrefix || null,
+        header: typeof st.header === 'function' ? st.header : null,
         studentBlock: studentText ? `\nĐÁP ÁN HỌC SINH ĐÃ ĐIỀN Ở GIAO DIỆN (dùng CHÍNH cái này làm bài làm phần khách quan, không dò trong ảnh):\n${studentText}\n` : '',
       });
     } catch (error) {
@@ -390,12 +440,15 @@ async function gradeGroup(common, students) {
   }
   if (objOnly.short_answer) ruleLines.push('- TRẢ LỜI NGẮN: mỗi câu là 1 ý; chấp nhận dạng tương đương về toán học ("1/2" = "0,5").');
   if (gradeEssay) ruleLines.push(
-    '- TỰ LUẬN: chấm như giáo viên chấm thi thật, đối chiếu TỪNG BƯỚC với đáp án và biểu điểm (không chỉ nhìn đáp số). Bước nào trong biểu điểm có điểm riêng mà học sinh làm đúng thì cho điểm bước đó; sai từ bước nào thì các bước sau phụ thuộc kết quả sai không được điểm.\n'
+    '- TỰ LUẬN: chấm như giáo viên chấm thi thật, đối chiếu TỪNG BƯỚC với đáp án và biểu điểm (không chỉ nhìn đáp số). Bước nào trong biểu điểm có điểm riêng mà học sinh làm đúng thì cho điểm bước đó; cách làm khác mà đúng vẫn cho đủ điểm; lỗi kéo theo chỉ trừ MỘT lần (bước sau làm đúng phương pháp với kết quả sai từ trước vẫn được điểm bước đó).\n'
     + '  Khi biểu điểm KHÔNG quy định riêng thì áp dụng: • Bài đại số/giải tích/xác suất chỉ ghi đáp số, không có lời giải → tối đa 50% điểm ý. • Bài hình: thiếu hình vẽ minh họa → tối đa 50%; chỉ có hình vẽ, không có lời giải → tối đa 25%; nhiều lỗi cùng lúc lấy mức trần THẤP NHẤT.'
   );
-  // Hiệu chỉnh theo đối chiếu với điểm giáo viên chấm tay: AI hay trừ những lỗi giáo viên thật không trừ.
+  // Nguyên tắc chấm thoáng, có lợi cho học sinh và khớp giáo viên chấm tay.
   ruleLines.push(
-    '- MỨC CHẶT MẶC ĐỊNH (chỉ khi ghi chú giáo viên không nói khác): chấm chặt nhưng ĐÚNG biểu điểm — chỉ trừ điểm khi chỉ ra được bước/yêu cầu cụ thể của biểu điểm mà học sinh làm sai hoặc thiếu.\n'
+    '- THANG ĐIỂM: chia nhỏ đến 0,25 điểm; tổng điểm theo thang ở trang đáp án hoặc ghi chú giáo viên. Nếu hướng dẫn chấm (HDC) thiếu điểm chi tiết thì tự chia hợp lý theo các bước lời giải và ghi rõ cách chia vào rubric_note (để rỗng "" nếu theo đúng biểu điểm).\n'
+    + '- CHẤM THOÁNG, CÓ LỢI CHO HỌC SINH (chỉ khi ghi chú giáo viên không nói khác): chỉ trừ điểm khi chỉ ra được bước/yêu cầu cụ thể của biểu điểm mà học sinh làm sai hoặc thiếu.\n'
+    + '  • Chữ xấu/mờ/sửa đè/viết hai đáp án: chọn cách hiểu có lợi cho học sinh nếu hợp lí; cách làm khác mà đúng → đủ điểm; lỗi kéo theo chỉ trừ MỘT lần (bước sau làm đúng phương pháp trên kết quả sai từ trước vẫn được điểm bước đó). Vẫn TUYỆT ĐỐI KHÔNG cho điểm ý học sinh không viết gì.\n'
+    + '  • Không đọc được: phần/trang không đọc được → đặt illegible=true (ở ý) và ghi số trang vào illegible_pages. KHÔNG tự cho 0 chỉ vì không đọc được — nếu đoán được hợp lí thì cho điểm có lợi; không đoán được thì để points = 0 nhưng vẫn đặt illegible=true để giáo viên xem lại.\n'
     + '  • Hình vẽ tay: KHÔNG đo độ dài/số đo trên hình; chỉ trừ khi sai QUAN HỆ (điểm nằm sai tia/sai phía, thiếu điểm, không thẳng hàng, sai trung điểm, thiếu yếu tố đề yêu cầu vẽ).\n'
     + '  • Lỗi hình thức nhỏ (đơn vị, kí hiệu, viết tắt) mà biểu điểm không có điểm riêng: CÙNG một lỗi lặp lại nhiều ý chỉ trừ MỘT lần 0,25đ cho cả bài; đáp số đúng mà chỉ sai đơn vị thì không trừ quá 0,25đ.\n'
     + '  • Điểm của ý phải KHỚP với lý do: cộng đúng các bước được cho điểm trong reason (đã nói bước nào đạt thì phải được điểm bước đó).'
@@ -416,16 +469,17 @@ ${hasLessons ? '4' : '3'}. Luật chấm mặc định ở trên: CHỈ dùng đ
 Kết hợp: (a) điểm tối đa từng ý lấy theo mức ưu tiên cao nhất có quy định; (b) MỘT lỗi chỉ bị trừ MỘT lần — ghi chú giáo viên đã có mức trừ cho loại lỗi đó (vd "thiếu kết luận trừ 0,25đ") thì dùng đúng mức đó, KHÔNG trừ thêm theo luật mặc định cho cùng lỗi; (c) các lỗi KHÁC NHAU trong cùng 1 ý thì cộng dồn mức trừ, nhưng điểm ý không xuống dưới 0 và không vượt điểm tối đa của ý; (d) trong reason ghi rõ từng khoản trừ và căn cứ, vd "−0,25 thiếu điều kiện x ≠ 2 (theo ghi chú GV)".
 
 CÁCH CHẤM BẮT BUỘC (để không cho điểm sai):
-1. Lập DANH SÁCH TẤT CẢ CÁC Ý NHỎ NHẤT có điểm riêng theo biểu điểm (vd Bài 1 có a, b, c, d → 4 ý riêng; Bài I có 1), 2), 3) → 3 ý riêng; trắc nghiệm mỗi câu 1 ý). max_points của từng ý LẤY theo THỨ TỰ ƯU TIÊN ở trên (ghi chú giáo viên → biểu điểm file đáp án → chia hợp lý). max_points ghi đúng ĐIỂM GỐC trong biểu điểm (vd ý được 0,5đ thì ghi 0.5), KHÔNG tự quy đổi; rubric_total = tổng điểm gốc các ý trong phạm vi chấm — nếu khác thang ${maxScore} thì hệ thống tự quy đổi. Liệt kê ĐỦ mọi ý của đề trong phạm vi chấm — kể cả ý học sinh KHÔNG làm.
-2. Với TỪNG ý: tìm bài làm của ý đó trong các trang ảnh, chép lại ngắn gọn (student_work). Nếu KHÔNG tìm thấy bài làm cho ý đó → attempted=false, status "missing", points = 0. TUYỆT ĐỐI không cho điểm ý mà học sinh không viết gì; không suy ra "chắc học sinh biết làm".
-3. So với đáp án từng bước, ghi reason: đúng ở đâu, SAI Ở BƯỚC NÀO, sai thế nào (vd "dòng 3 tính 15/24 - 22/24 = 7/24, sai dấu, đúng là -7/24"), thiếu gì, vì sao trừ điểm. Rồi mới cho points (0..max_points).
-4. Với mỗi chỗ sai, ghi vào errors: trang, box_2d bao đúng chỗ viết sai (dòng/biểu thức sai), note ngắn. BẮT BUỘC: ý nào bị trừ điểm (points < max_points) mà học sinh CÓ làm thì phải có ÍT NHẤT 1 phần tử errors khoanh đúng chỗ sai/thiếu (thiếu bước/thiếu kết luận → khoanh chỗ lẽ ra phải viết, ngay sau dòng cuối của ý đó) — giáo viên đối chiếu nhận xét với dấu khoanh trên ảnh. Ghi error_types cho ý bị trừ điểm: TT tính toán sai; TB trình bày/lập luận chưa chặt chẽ, thiếu bước, thiếu điều kiện; DD đọc đề sai/sót yêu cầu; KT sai kiến thức/công thức/phương pháp; KL thiếu/sai kết luận, kí hiệu, đơn vị (có thể nhiều loại).
-   short = nhãn ngắn theo đúng số câu/ý của đề, dạng "5a", "6b", "I.2", "TN3" (không thêm chữ "Câu").
+1. Lập DANH SÁCH TẤT CẢ CÁC Ý NHỎ NHẤT có điểm riêng theo biểu điểm (vd Bài 1 có a, b, c, d → 4 ý riêng; Bài I có 1), 2), 3) → 3 ý riêng; trắc nghiệm mỗi câu 1 ý). max_points của từng ý LẤY theo THỨ TỰ ƯU TIÊN ở trên (ghi chú giáo viên → biểu điểm file đáp án → chia hợp lý đến 0,25đ và ghi rõ cách chia vào rubric_note). max_points ghi đúng ĐIỂM GỐC trong biểu điểm (vd ý được 0,5đ thì ghi 0.5), KHÔNG tự quy đổi; rubric_total = tổng điểm gốc các ý trong phạm vi chấm — nếu khác thang ${maxScore} thì hệ thống tự quy đổi. Liệt kê ĐỦ mọi ý của đề trong phạm vi chấm — kể cả ý học sinh KHÔNG làm.
+2. Với TỪNG ý: tìm bài làm của ý đó trong các trang ảnh, chép lại ngắn gọn (student_work). Nếu KHÔNG tìm thấy bài làm cho ý đó → attempted=false, status "missing", points = 0. TUYỆT ĐỐI không cho điểm ý mà học sinh không viết gì; không suy ra "chắc học sinh biết làm". Nếu học sinh có viết nhưng chữ/ảnh không đọc được → đặt illegible=true (đoán được hợp lí thì cho điểm có lợi; không đoán được thì points = 0 nhưng vẫn illegible=true).
+3. So với đáp án từng bước, ghi reason: đúng ở đâu, SAI Ở BƯỚC NÀO, sai thế nào (vd "dòng 3 tính 15/24 - 22/24 = 7/24, sai dấu, đúng là -7/24"), thiếu gì, vì sao trừ điểm. Rồi mới cho points (0..max_points, chia đến 0,25).
+4. Bút đỏ & phân loại: với mỗi chỗ sai, ghi vào errors: trang, box_2d bao đúng chỗ viết sai (dòng/biểu thức sai), note ngắn, và fix ≤ 8 từ (lời sửa ngắn ghi sau "→", vd "= -7/24"). BẮT BUỘC: ý nào bị trừ điểm (points < max_points) mà học sinh CÓ làm thì phải có ÍT NHẤT 1 phần tử errors khoanh đúng chỗ sai/thiếu (thiếu bước/thiếu kết luận → khoanh chỗ lẽ ra phải viết, ngay sau dòng cuối của ý đó) — giáo viên đối chiếu nhận xét với dấu khoanh trên ảnh. Ghi error_types cho ý bị trừ điểm: TT tính toán sai; TB trình bày/lập luận chưa chặt chẽ, thiếu bước, thiếu điều kiện; DD đọc đề sai/sót yêu cầu; KT sai kiến thức/công thức/phương pháp; KL thiếu/sai kết luận, kí hiệu, đơn vị (có thể nhiều loại).
+   short = nhãn ngắn theo đúng số câu/ý của đề, dạng "5a", "6b", "I.2", "TN3" (không thêm chữ "Câu"). group = bài/phần lớn chứa ý, dạng "B1", "B2", "TN", "ĐS", "TLN". kind = "objective" (trắc nghiệm, đúng/sai, trả lời ngắn) hoặc "essay" (tự luận); ý objective ghi correct_answer ngắn gọn (vd "B", "Đ S Đ Đ", "0,5"), ý tự luận để rỗng "".
 5. page và box_2d của ý: vùng bài làm của ý đó. box_2d = [ymin, xmin, ymax, xmax] thang 0–1000 theo chiều cao/chiều rộng của CHÍNH ẢNH ĐÃ NHẬN (ảnh gốc, CHƯA xoay — kể cả khi ảnh đang nằm ngang/lộn ngược; hệ thống tự đổi tọa độ khi xoay).
 6. page_rotation: ảnh có thể bị chụp NẰM NGANG hoặc LỘN NGƯỢC. Với TỪNG trang, cho biết phải xoay ảnh bao nhiêu độ THEO CHIỀU KIM ĐỒNG HỒ để chữ đứng thẳng: 0 = đã thẳng; 90 = đầu dòng chữ (phía trên của chữ) đang quay về bên TRÁI ảnh; 180 = chữ lộn ngược; 270 = đầu dòng chữ đang quay về bên PHẢI ảnh. Liệt kê đủ mọi trang.
-7. page_order: học sinh hay chụp/ghép LỘN THỨ TỰ trang — KHÔNG mặc định theo thứ tự nhãn TRANG. Xác định thứ tự đọc đúng dựa vào số bài/số câu (Bài 1 trước Bài 2, ý a trước ý b), lời giải viết tiếp từ trang trước sang, số trang học sinh tự ghi nếu có. Phần tử đầu là trang chứa câu đầu tiên của đề.
+7. page_order: học sinh hay chụp/ghép LỘN THỨ TỰ trang — KHÔNG mặc định theo thứ tự nhãn TRANG. Xác định thứ tự đọc đúng dựa vào số bài/số câu (Bài 1 trước Bài 2, ý a trước ý b), lời giải viết tiếp từ trang trước sang, số trang học sinh tự ghi nếu có; tờ 2 ghép đúng theo họ tên, nét chữ và số thứ tự câu. Phần tử đầu là trang chứa câu đầu tiên của đề. Trang trắng/nháp không có bài làm ghi vào blank_pages và đặt ở cuối page_order; trang không đọc được ghi vào illegible_pages.
+8. teacher_comment: lời phê 1–2 câu cuối bài gồm một điểm mạnh và một điều cần cố gắng, giọng động viên (≤ 200 ký tự).
 
-CÁCH ĐỌC ẢNH: ảnh có thể nằm ngang/lộn ngược — tự xoay khi đọc; chữ viết tay có thể xấu, mờ, nghiêng, tẩy xóa — đọc thật kỹ từng dòng, dùng ngữ cảnh toán học để nhận đúng số, dấu, phân số, lũy thừa. Phần bị gạch xóa không tính. Bỏ qua mọi dấu chấm/điểm bằng mực đỏ của người khác nếu có trên ảnh — tự chấm độc lập. Không ưu ái, không "du di" khi không chắc: nghi ngờ thì đọc lại kỹ trước khi kết luận.
+CÁCH ĐỌC ẢNH: ảnh có thể nằm ngang/lộn ngược — tự xoay khi đọc; chữ viết tay có thể xấu, mờ, nghiêng, tẩy xóa — đọc thật kỹ từng dòng, dùng ngữ cảnh toán học để nhận đúng số, dấu, phân số, lũy thừa. Phần bị gạch xóa không tính. Bỏ qua mọi dấu chấm/điểm bằng mực đỏ của người khác nếu có trên ảnh — tự chấm độc lập. Khi chữ xấu, mờ, sửa đè hoặc viết hai đáp án: chọn cách hiểu có lợi cho học sinh nếu hợp lí; phần không đọc được thì đánh dấu illegible=true / illegible_pages để giáo viên xem lại.
 ${hasAnswerFile ? '\nTài liệu đính kèm ngay sau đây là FILE ĐÁP ÁN / HƯỚNG DẪN CHẤM chính thức (lấy đáp án và biểu điểm từng ý ở đây).' : ''}`;
 
   const baseParts = [{ text: intro }];
@@ -463,8 +517,8 @@ ${hasAnswerFile ? '\nTài liệu đính kèm ngay sau đây là FILE ĐÁP ÁN /
 
   const gradeTask = (variant, subset) => ({
     text: (variant === 1
-      ? `NHIỆM VỤ: Chấm độc lập bài làm trên theo đúng CÁCH CHẤM BẮT BUỘC. feedback: nhận xét tổng quan ngắn bằng tiếng Việt.`
-      : `NHIỆM VỤ: Chấm độc lập bài làm trên. Làm theo trình tự: (a) trước hết đọc và CHÉP LẠI toàn bộ bài làm từng ý thật chính xác vào student_work, (b) sau đó mới đối chiếu với đáp án/biểu điểm từng bước để cho điểm. Áp dụng đúng CÁCH CHẤM BẮT BUỘC. feedback: nhận xét tổng quan ngắn bằng tiếng Việt.`)
+      ? `NHIỆM VỤ: Chấm độc lập bài làm trên theo đúng CÁCH CHẤM BẮT BUỘC. feedback: nhận xét tổng quan ngắn bằng tiếng Việt. teacher_comment: lời phê 1–2 câu cuối bài (một điểm mạnh + một điều cần cố gắng, giọng động viên).`
+      : `NHIỆM VỤ: Chấm độc lập bài làm trên. Làm theo trình tự: (a) trước hết đọc và CHÉP LẠI toàn bộ bài làm từng ý thật chính xác vào student_work, (b) sau đó mới đối chiếu với đáp án/biểu điểm từng bước để cho điểm. Áp dụng đúng CÁCH CHẤM BẮT BUỘC. feedback: nhận xét tổng quan ngắn bằng tiếng Việt. teacher_comment: lời phê 1–2 câu cuối bài (một điểm mạnh + một điều cần cố gắng, giọng động viên).`)
       + groupNote(subset) + ' Trả về JSON theo schema.',
   });
 
@@ -559,9 +613,9 @@ ${p.disputed.map((k) => `- ${(p.m1.get(k) || p.m2.get(k)).question}: LẦN 1 ${J
 
 NHIỆM VỤ — ĐỐI CHIẾU VÀ CHỐT ĐIỂM CÁC Ý LỆCH${multi ? ' (làm RIÊNG cho từng học sinh ở trên)' : ''}:
 1. comparison: với TỪNG ý lệch, mở lại đúng trang bài làm, đọc lại thật kỹ, đối chiếu biểu điểm và viết analysis: lần nào chấm SAI, VÌ SAO sai (đọc nhầm chữ/số, bỏ sót ý không làm, cho điểm ý học sinh không viết, áp sai biểu điểm, bỏ sót bước sai, trừ lỗi biểu điểm không có...), rồi final_points.
-2. Không "chia trung bình" cho êm — điểm chốt là điểm ĐÚNG theo bài làm thật, theo THỨ TỰ ƯU TIÊN (ghi chú giáo viên trước nhất), mỗi lỗi chỉ trừ một lần, và phải KHỚP với analysis.
-3. items: CHỈ trả về các ý lệch ở trên (đúng tên ý), với points = final_points, max_points là điểm gốc theo biểu điểm, reason nêu rõ lý do, errors khoanh đúng chỗ sai, page + box_2d chính xác. rubric_total = tổng điểm gốc của TẤT CẢ các ý trong phạm vi chấm. page_order: thứ tự đúng của các trang.
-4. feedback: nhận xét tổng quan ngắn bằng tiếng Việt cho cả bài.${groupNote(toReview)}
+2. Không "chia trung bình" cho êm — điểm chốt là điểm ĐÚNG theo bài làm thật, theo THỨ TỰ ƯU TIÊN (ghi chú giáo viên trước nhất) và nguyên tắc CHẤM THOÁNG, CÓ LỢI CHO HỌC SINH (mỗi lỗi / lỗi kéo theo chỉ trừ một lần, chữ mờ/sửa đè chọn cách hiểu có lợi nếu hợp lí, không đọc được thì đánh dấu illegible=true), và phải KHỚP với analysis.
+3. items: CHỈ trả về các ý lệch ở trên (đúng tên ý), với points = final_points, max_points là điểm gốc theo biểu điểm, group/kind/correct_answer/illegible đầy đủ, reason nêu rõ lý do, errors khoanh đúng chỗ sai (kèm fix ≤ 8 từ), page + box_2d chính xác. rubric_total = tổng điểm gốc của TẤT CẢ các ý trong phạm vi chấm; ghi rubric_note nếu tự chia điểm. page_order: thứ tự đúng của các trang (kèm illegible_pages, blank_pages nếu có).
+4. feedback: nhận xét tổng quan ngắn bằng tiếng Việt cho cả bài. teacher_comment: lời phê 1–2 câu cuối bài (một điểm mạnh + một điều cần cố gắng, giọng động viên).${groupNote(toReview)}
 Trả về JSON theo schema.`,
     };
     try {
@@ -588,6 +642,10 @@ Trả về JSON theo schema.`,
           page_order: rvw.page_order_given ? rvw.page_order : p.r1.page_order,
           page_rotation: rvw.page_rotation_given ? rvw.page_rotation : p.r1.page_rotation,
           rubric_total: rvw.rubricTotal || p.r1.rubricTotal,
+          rubric_note: rvw.rubric_note || p.r1.rubric_note,
+          teacher_comment: rvw.teacher_comment || p.r1.teacher_comment,
+          illegible_pages: rvw.illegible_pages.length ? rvw.illegible_pages : p.r1.illegible_pages,
+          blank_pages: rvw.blank_pages.length ? rvw.blank_pages : p.r1.blank_pages,
           items: merged,
           feedback: rvw.feedback || p.r1.feedback,
         }, maxScore, s.N);
@@ -635,7 +693,31 @@ Trả về JSON theo schema.`,
     const spread = r1 && r2 ? round2(Math.abs(r1.score - r2.score)) : null;
     const missingItems = final.rubricTotal > 0 && final.sumMax < final.rubricTotal - 0.01;
     const reviewFailed = r1 && r2 && !p.reviewSkipped && !p.reviewModel;
-    const needsTeacher = spread == null || spread > 1 || reviewFailed || missingItems || usedFallback;
+    const illegibleItems = final.items.filter((it) => it.illegible).map((it) => ({ short: it.short, page: it.page }));
+    const hasIllegible = illegibleItems.length > 0 || final.illegible_pages.length > 0;
+    // Cộng hai lần: tổng điểm theo từng nhóm group rồi cộng lại phải bằng sumPts (sai số 0,001)
+    const groupTotals = new Map();
+    final.items.forEach((it) => {
+      const g = it.group || '';
+      groupTotals.set(g, round2((groupTotals.get(g) || 0) + it.points));
+    });
+    const sumByGroup = round2([...groupTotals.values()].reduce((a, b) => a + b, 0));
+    const sumMismatch = Math.abs(sumByGroup - final.sumPts) > 0.001;
+    if (sumMismatch) console.warn(`[AI grading] Cộng hai lần lệch điểm: sumByGroup=${sumByGroup} != sumPts=${final.sumPts}`);
+    const notes = [];
+    if (spread == null) notes.push('Chỉ chấm được 1 lần (lần còn lại lỗi) — nên xem lại.');
+    if (reviewFailed) notes.push('Lần đối chiếu không chạy được — điểm lấy theo lần chấm chặt hơn.');
+    if (missingItems) notes.push(`AI chỉ liệt kê các ý có tổng ${final.sumMax}/${final.rubricTotal} điểm biểu điểm — phần thiếu tính 0 điểm, nên xem lại.`);
+    if (spread != null && spread > 1) notes.push(`Hai lần chấm lệch ${spread} điểm — nên xem lại.`);
+    if (usedFallback) notes.push(`Model chấm chính (${precise.join(', ')}) quá tải / hết lượt quá lâu nên bài này chấm bằng model dự phòng (${fallbackUsed.join(', ')}, kém chính xác hơn) — nên xem lại.`);
+    if (hasIllegible) {
+      const illegParts = [];
+      if (illegibleItems.length) illegParts.push(`ý ${illegibleItems.map((x) => x.short).join(', ')}`);
+      if (final.illegible_pages.length) illegParts.push(`trang ${final.illegible_pages.join(', ')}`);
+      notes.push(`Có phần không đọc được (? ở ${illegParts.join('/')}) — giáo viên xem lại.`);
+    }
+    if (sumMismatch) notes.push(`Cộng điểm theo nhóm (${sumByGroup}) lệch tổng điểm (${final.sumPts}) — giáo viên xem lại.`);
+    const needsTeacher = spread == null || spread > 1 || reviewFailed || missingItems || usedFallback || hasIllegible || sumMismatch;
     const review = {
       run1: r1 ? { score: r1.score, model: r1.model } : null,
       run2: r2 ? { score: r2.score, model: r2.model } : null,
@@ -643,13 +725,11 @@ Trả về JSON theo schema.`,
       spread,
       skipped: p.reviewSkipped,
       needs_teacher: needsTeacher,
-      note: spread == null ? 'Chỉ chấm được 1 lần (lần còn lại lỗi) — nên xem lại.'
-        : reviewFailed ? 'Lần đối chiếu không chạy được — điểm lấy theo lần chấm chặt hơn.'
-        : missingItems ? `AI chỉ liệt kê các ý có tổng ${final.sumMax}/${final.rubricTotal} điểm biểu điểm — phần thiếu tính 0 điểm, nên xem lại.`
-        : spread > 1 ? `Hai lần chấm lệch ${spread} điểm — nên xem lại.`
-        : usedFallback ? `Model chấm chính (${precise.join(', ')}) quá tải / hết lượt quá lâu nên bài này chấm bằng model dự phòng (${fallbackUsed.join(', ')}, kém chính xác hơn) — nên xem lại.` : '',
+      note: notes.join(' '),
       used_fallback: usedFallback,
       group_size: S.length, // số học sinh chấm chung 1 lượt gọi
+      illegible: illegibleItems,
+      rubric_note: final.rubric_note,
       comparison: p.comparison,
       usage,
     };
@@ -658,7 +738,12 @@ Trả về JSON theo schema.`,
     let graded = [];
     if (s.annotatePrefix && s.N) {
       try {
-        graded = await renderGradedPages(s.pages, final, { prefix: s.annotatePrefix, score: final.score, maxScore });
+        graded = await renderGradedPages(s.pages, final, {
+          prefix: s.annotatePrefix,
+          score: final.score,
+          maxScore,
+          header: s.header ? s.header(final.score) : undefined,
+        });
       } catch (err) {
         console.error(`[AI grading] vẽ ảnh chấm lỗi: ${err.message}`);
       }
@@ -673,9 +758,25 @@ Trả về JSON theo schema.`,
       marks: {
         pages: graded,
         review,
-        items: final.items.map((it) => ({ short: it.short, status: it.status, points: it.points, max_points: it.max_points, page: it.page, box_2d: it.box_2d, errors: it.errors })),
+        items: final.items.map((it) => ({
+          short: it.short,
+          group: it.group,
+          kind: it.kind,
+          status: it.status,
+          points: it.points,
+          max_points: it.max_points,
+          illegible: it.illegible,
+          correct_answer: it.correct_answer,
+          page: it.page,
+          box_2d: it.box_2d,
+          errors: it.errors,
+        })),
         page_order: final.page_order,
         page_rotation: final.page_rotation,
+        teacher_comment: final.teacher_comment,
+        rubric_note: final.rubric_note,
+        illegible_pages: final.illegible_pages,
+        blank_pages: final.blank_pages,
       },
       raw: { run1: r1, run2: r2, final },
     };
@@ -685,10 +786,10 @@ Trả về JSON theo schema.`,
 
 // Chấm 1 bài (giáo viên bấm "chấm lại", bài thi thử...): nhóm 1 học sinh.
 async function gradeSubmission(answerFilePath, submissionFilePaths, maxScore = 10, gradingNote = '', opts = {}) {
-  const { partsConfig = null, scope = null, studentAnswers = null, annotatePrefix = null, models = null, realtime = false, lessons = [], hints = [] } = opts;
+  const { partsConfig = null, scope = null, studentAnswers = null, annotatePrefix = null, models = null, realtime = false, lessons = [], hints = [], header = null } = opts;
   const [r] = await gradeGroup(
     { answerFilePath, maxScore, gradingNote, partsConfig, scope, models, realtime, lessons, hints },
-    [{ files: submissionFilePaths, studentAnswers, annotatePrefix }],
+    [{ files: submissionFilePaths, studentAnswers, annotatePrefix, header }],
   );
   if (!r.ok) throw r.error;
   return r;

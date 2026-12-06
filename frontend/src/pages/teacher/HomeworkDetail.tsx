@@ -372,7 +372,7 @@ export default function HomeworkDetail() {
                   <td>
                     {graded.length > 0 ? (
                       <button className="btn btn-ghost btn-sm" style={{ whiteSpace: 'nowrap', color: '#C62828' }} onClick={() => setViewGraded(s)}
-                        title={review?.needs_teacher ? 'Hai lần AI chấm lệch nhau nhiều — nên xem lại' : 'Ảnh bài làm đã chấm: đúng/sai từng câu, gạch chỗ sai'}>
+                        title={review?.needs_teacher ? (review.note || 'Hai lần AI chấm lệch nhau nhiều — nên xem lại') : 'Ảnh bài làm đã chấm bút đỏ (đã xoay, sắp đúng thứ tự trang)'}>
                         <Eye size={13} /> Xem bài chấm
                         {review?.needs_teacher && <AlertTriangle size={13} color="#E65100" />}
                       </button>
@@ -554,6 +554,9 @@ function GradedAside({ sub }: { sub: any }) {
               <AlertTriangle size={14} style={{ flexShrink: 0, marginTop: 2 }} />
               <span>{review.note || 'Hai lần AI chấm lệch nhau nhiều — nên xem lại bài này.'}</span>
             </div>
+          )}
+          {review.rubric_note && (
+            <div style={{ marginTop: 8, color: '#555' }}><strong>Cách chia điểm AI tự đặt:</strong> {review.rubric_note}</div>
           )}
           {review.skipped && (
             <div style={{ marginTop: 8, color: '#2E7D32' }}>Hai lần chấm khớp nhau ở mọi ý — không cần đối chiếu thêm.</div>
