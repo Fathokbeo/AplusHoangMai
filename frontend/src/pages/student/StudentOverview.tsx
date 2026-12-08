@@ -1,8 +1,8 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../../lib/api';
 import { useAuth } from '../../contexts/AuthContext';
-import { ChevronRight, Timer, Trophy, PartyPopper, School, Play, CheckCircle } from 'lucide-react';
+import { ChevronRight, Timer, Trophy, PartyPopper, School, Play, CheckCircle, ClipboardCheck, BookMarked } from 'lucide-react';
 import { formatDeadlineRemaining } from '../../lib/homeworkParts';
 import { SectionHeader, greeting, givenName, todayLabel, urgencyColor, scoreTone, EmptyState } from '../../components/overviewUi';
 import useIsMobile from '../../lib/useIsMobile';
@@ -36,6 +36,14 @@ export default function StudentOverview() {
         <div style={{ fontSize: '0.8rem', color: '#C62828', fontWeight: 600, textTransform: 'capitalize' }}>{todayLabel()}</div>
         <h1 className="page-title" style={{ margin: '2px 0 0' }}>{greeting()}, {givenName(user?.full_name)}!</h1>
         <p style={{ color: '#888', margin: '4px 0 0', fontSize: '0.9rem' }}>{subtitle}</p>
+      </div>
+
+      {/* Luyện thêm: Thi thử + Đề cương (cũng có trên thanh menu) */}
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))', gap: 14, marginBottom: '2rem' }}>
+        <PracticeCard to="/student/mock-exams" icon={<ClipboardCheck size={22} />} color="#C62828" bg="#FFEBEE"
+          title="Thi thử" text="Làm đề thi thử theo khối, TSA / HSA — vào làm luôn, không cần điền thông tin, có điểm ngay." />
+        <PracticeCard to="/student/outlines" icon={<BookMarked size={22} />} color="#1565C0" bg="#E3F2FD"
+          title="Đề cương" text="Đề cương ôn tập theo lớp: video bài giảng, đáp án và video bài chữa." />
       </div>
 
       {/* Bảng xếp hạng tháng này của các lớp đang học */}
@@ -140,5 +148,19 @@ export default function StudentOverview() {
         )}
       </section>
     </div>
+  );
+}
+
+// Thẻ lối tắt tới Thi thử / Đề cương
+function PracticeCard({ to, icon, color, bg, title, text }: { to: string; icon: ReactNode; color: string; bg: string; title: string; text: string }) {
+  return (
+    <Link to={to} className="card" style={{ padding: '1rem 1.15rem', display: 'flex', alignItems: 'center', gap: 14, textDecoration: 'none', color: 'inherit' }}>
+      <span style={{ width: 46, height: 46, borderRadius: 12, background: bg, color, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{icon}</span>
+      <span style={{ flex: 1, minWidth: 0 }}>
+        <span style={{ display: 'block', fontWeight: 700, fontSize: '1.02rem', color: '#1A1A2E' }}>{title}</span>
+        <span style={{ display: 'block', fontSize: '0.82rem', color: '#888', marginTop: 2, lineHeight: 1.45 }}>{text}</span>
+      </span>
+      <ChevronRight size={18} color="#CCC" style={{ flexShrink: 0 }} />
+    </Link>
   );
 }

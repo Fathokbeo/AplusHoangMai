@@ -33,6 +33,7 @@ const TEACHER: NavItem[] = [
 const STUDENT: NavItem[] = [
   { to: '/student/overview', icon: Sparkles, label: 'Tổng quát', short: 'Tổng quát' },
   { to: '/student', icon: BookOpen, label: 'Khóa học của tôi', short: 'Khóa học', also: ['/student/courses', '/student/classes'] },
+  { to: '/student/mock-exams', icon: ClipboardCheck, label: 'Thi thử', short: 'Thi thử' },
   { to: '/student/outlines', icon: BookMarked, label: 'Đề cương', short: 'Đề cương' },
 ];
 

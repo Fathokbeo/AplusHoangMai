@@ -7,7 +7,7 @@ import Layout from './components/Layout';
 import Login from './pages/Login';
 import Home from './pages/Home';
 import CourseDetail from './pages/public/CourseDetail';
-import MockExamTake, { MockExamList } from './pages/public/MockExam';
+import MockExamTake, { MockExamList, StudentMockExams } from './pages/public/MockExam';
 import OutlineDetail, { OutlineList, StudentOutlines, StudentOutlineDetail } from './pages/public/Outline';
 
 import AdminOverview from './pages/admin/AdminOverview';
@@ -104,6 +104,7 @@ function AppRoutes() {
         {/* Trang "Lớp học của tôi" đã gộp vào "Khóa học của tôi" */}
         <Route path="classes" element={<Navigate to="/student" replace />} />
         <Route path="classes/:id" element={<StudentClassDetail />} />
+        <Route path="mock-exams" element={<StudentMockExams />} />
         <Route path="outlines" element={<StudentOutlines />} />
         <Route path="outlines/:id" element={<StudentOutlineDetail />} />
       </Route>

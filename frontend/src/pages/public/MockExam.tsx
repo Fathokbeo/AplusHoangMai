@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState, type ReactNode } from 'react';
 import { Link, Navigate, useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import api from '../../lib/api';
 import PublicLayout from '../../components/PublicLayout';
@@ -86,12 +86,20 @@ function InfoSummary({ fields, values, onEdit }: { fields: InfoField[] | null; v
 // Học sinh đã đăng nhập: không cần điền thông tin, bài nộp gắn với tài khoản và gửi về trung tâm
 function StudentNotice({ name }: { name: string }) {
   return (
-    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', background: '#E8F5E9', borderRadius: 10, padding: '0.7rem 0.9rem', fontSize: '0.85rem', color: '#2E7D32' }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 10, background: '#E8F5E9', borderRadius: 10, padding: '0.7rem 0.9rem', fontSize: '0.85rem', color: '#2E7D32' }}>
       <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
       <span>Đang thi bằng tài khoản học sinh <strong style={{ color: '#1A1A2E' }}>{name}</strong> — không cần điền thông tin, kết quả tự gửi về trung tâm.</span>
     </div>
   );
 }
+
+// Khung trang danh sách: trang công khai (PublicLayout) hoặc nhúng trong khung trang học sinh
+function Shell({ embedded, children }: { embedded: boolean; children: ReactNode }) {
+  if (embedded) return <div className="fade-in">{children}</div>;
+  return <PublicLayout><section style={{ maxWidth: PAGE_MAX, margin: '0 auto', padding: '2rem' }}>{children}</section></PublicLayout>;
+}
+
+export function StudentMockExams() { return <MockExamList embedded />; }
 
 // Form điền thông tin theo cấu hình
 function InfoForm({ fields, values, onChange, touched, onTouch }: {
@@ -135,7 +143,8 @@ const TRACKS: { key: 'tsa' | 'hsa'; label: string; full: string }[] = [
 const isCat = (v: unknown): v is string => typeof v === 'string' && (GRADES.includes(Number(v)) || TRACKS.some((t) => t.key === v));
 const examCatLabel = (exam: any) => (exam.track ? String(exam.track).toUpperCase() : exam.grade ? `Lớp ${exam.grade}` : 'Mọi khối');
 
-export function MockExamList() {
+// embedded: hiện trong khung trang học sinh (/student/mock-exams) thay vì trang công khai
+export function MockExamList({ embedded = false }: { embedded?: boolean }) {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const fields = useInfoFields();
@@ -249,11 +258,10 @@ export function MockExamList() {
   };
 
   return (
-    <PublicLayout>
-      <section style={{ maxWidth: PAGE_MAX, margin: '0 auto', padding: '2rem' }}>
+    <Shell embedded={embedded}>
         <h1 className="page-title" style={{ margin: 0 }}>Thi thử</h1>
         <p style={{ color: '#888', margin: '4px 0 1.25rem', fontSize: '0.9rem' }}>
-          Làm đề thi thử miễn phí ngay trên web, không cần tài khoản. Chọn khối lớp hoặc kỳ thi TSA / HSA để xem các đề; nộp bài xong hệ thống chấm, trả điểm kèm bài chấm, đáp án và video chữa (nếu có).
+          {embedded ? 'Làm đề thi thử ngay trên web, không cần điền thông tin — bài làm gắn với tài khoản của bạn.' : 'Làm đề thi thử miễn phí ngay trên web, không cần tài khoản.'} Chọn khối lớp hoặc kỳ thi TSA / HSA để xem các đề; nộp bài xong hệ thống chấm, trả điểm kèm bài chấm, đáp án và video chữa (nếu có).
         </p>
 
         {/* Lọc năm học (chỉ hiện khi có ít nhất 1 năm học) */}
@@ -308,7 +316,6 @@ export function MockExamList() {
             ))}
           </>
         )}
-      </section>
 
       {/* Điền thông tin học sinh: trước khi làm bài lần đầu, hoặc khi bấm "Sửa thông tin" */}
       <Modal open={!!form} onClose={() => setForm(null)} size="lg"
@@ -326,7 +333,7 @@ export function MockExamList() {
           <InfoForm fields={fields} values={info} onChange={setInfo} touched={touched} onTouch={(k) => setTouched((t) => ({ ...t, [k]: true }))} />
         ) : <div style={{ color: '#999' }}>Đang tải…</div>}
       </Modal>
-    </PublicLayout>
+    </Shell>
   );
 }
 
@@ -372,6 +379,7 @@ export default function MockExamTake() {
   const fields = useInfoFields();
   const { user, loading: authLoading } = useAuth();
   const isStudent = user?.role === 'student';
+  const listPath = isStudent ? '/student/mock-exams' : '/thi-thu'; // học sinh quay về trang Thi thử trong khung học sinh
   const info = savedInfo(fields);
   const [exam, setExam] = useState<any>(null);
   const [notFound, setNotFound] = useState(false);
@@ -466,7 +474,7 @@ export default function MockExamTake() {
       <div style={{ maxWidth: 560, margin: '4rem auto', textAlign: 'center', padding: '0 1rem' }}>
         <h1 className="page-title">Đề thi không còn mở</h1>
         <p style={{ color: '#777' }}>Đề này đã đóng hoặc không tồn tại.</p>
-        <Link to="/thi-thu" className="btn btn-primary" style={{ marginTop: 12 }}>Xem các đề khác</Link>
+        <Link to={listPath} className="btn btn-primary" style={{ marginTop: 12 }}>Xem các đề khác</Link>
       </div>
     </PublicLayout>
   );
@@ -475,7 +483,7 @@ export default function MockExamTake() {
   return (
     <PublicLayout>
       <section style={{ maxWidth: 760, margin: '0 auto', padding: '2rem 1rem 3rem' }}>
-        <Link to="/thi-thu" style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: '#888', textDecoration: 'none', fontSize: '0.85rem' }}>
+        <Link to={listPath} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: '#888', textDecoration: 'none', fontSize: '0.85rem' }}>
           <ArrowLeft size={15} /> Các đề thi thử
         </Link>
         <h1 className="page-title" style={{ margin: '8px 0 6px' }}>{exam.title}</h1>
@@ -536,6 +544,7 @@ export default function MockExamTake() {
 
 // Kết quả: "vui lòng chờ" khi đang chấm → điểm + thông tin học sinh + chi tiết từng câu
 function ResultCard({ result, fields, onRetake, attempt }: { result: any; fields: InfoField[] | null; onRetake: () => void; attempt: { id: number; token: string } | null }) {
+  const listPath = useAuth().user?.role === 'student' ? '/student/mock-exams' : '/thi-thu';
   const grading = !result || result.grading_status === 'pending' || result.grading_status === 'grading';
   if (grading) return (
     <div className="card" style={{ marginTop: '1.25rem', textAlign: 'center', padding: '2rem 1.25rem' }}>
@@ -578,7 +587,7 @@ function ResultCard({ result, fields, onRetake, attempt }: { result: any; fields
       <GradingDetails details={result.grading_details} />
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 16 }}>
         <button className="btn btn-ghost btn-sm" onClick={onRetake}><RotateCcw size={14} /> Làm lại đề</button>
-        <Link to="/thi-thu" className="btn btn-outline btn-sm">Thử đề khác</Link>
+        <Link to={listPath} className="btn btn-outline btn-sm">Thử đề khác</Link>
         <a href="/#contact" className="btn btn-primary btn-sm">Đăng ký học thử</a>
       </div>
     </div>
