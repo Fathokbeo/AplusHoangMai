@@ -15,6 +15,8 @@ const { needsAiGrading, stripAnswers, stripHsaAnswers } = require('../services/h
 const { computeMaxScore } = require('../services/homeworkScoring');
 const { scheduleRubricGeneration, sanitizePartsConfig, sanitizeHsaConfig, sanitizeTimeLimit, originalName } = require('../services/homeworkForm');
 const { getFields, saveFields, validateInfo } = require('../services/mockInfoFields');
+const jwt = require('jsonwebtoken');
+const { getJwtSecret } = require('../services/security');
 
 const UPLOADS = path.join(__dirname, '../../uploads');
 const rmFile = (dir, name) => {
@@ -79,19 +81,41 @@ function publicExam(e) {
 // ════════════════════════════════ Công khai ════════════════════════════════
 const publicRouter = express.Router();
 
-// Chống gửi bài ồ ạt (mỗi bài làm tốn lượt AI chấm): tối đa 6 bài / giờ / IP
+// Chống gửi bài ồ ạt (mỗi bài làm tốn lượt AI chấm): khách tối đa 6 bài / giờ / IP.
+// Học sinh đã đăng nhập tính theo TÀI KHOẢN (cả lớp hay dùng chung một mạng nên không tính theo IP): 20 bài / giờ.
 const RATE_WINDOW_MS = 60 * 60e3;
 const RATE_MAX = 6;
+const RATE_MAX_STUDENT = 20;
 const recentByIp = new Map();
-function recentOf(ip) {
+function recentOf(key) {
   const now = Date.now();
-  const list = (recentByIp.get(ip) || []).filter((t) => now - t < RATE_WINDOW_MS);
-  if (list.length) recentByIp.set(ip, list); else recentByIp.delete(ip);
+  const list = (recentByIp.get(key) || []).filter((t) => now - t < RATE_WINDOW_MS);
+  if (list.length) recentByIp.set(key, list); else recentByIp.delete(key);
   return list;
 }
-const rateLimited = (ip) => recentOf(ip).length >= RATE_MAX;
+const rateKey = (req) => (req.mockStudent ? `hs:${req.mockStudent.id}` : req.ip);
+const rateLimited = (req) => recentOf(rateKey(req)).length >= (req.mockStudent ? RATE_MAX_STUDENT : RATE_MAX);
 // Chỉ tính các lần nộp THÀNH CÔNG (nhập sai thông tin rồi sửa lại không bị trừ lượt)
-const recordSubmit = (ip) => recentByIp.set(ip, [...recentOf(ip), Date.now()]);
+const recordSubmit = (req) => recentByIp.set(rateKey(req), [...recentOf(rateKey(req)), Date.now()]);
+
+// Học sinh đang đăng nhập (thi thử không cần điền thông tin). CHỈ nhận token ở header Authorization —
+// không nhận cookie phiên, để trang web khác không thể nộp bài thay học sinh (CSRF).
+// Trả về { id, full_name, class_name } của tài khoản học sinh đang hoạt động; khách / vai trò khác → null.
+function studentFromRequest(req) {
+  const token = req.headers.authorization?.split(' ')[1];
+  if (!token) return null;
+  let payload;
+  try { payload = jwt.verify(token, getJwtSecret()); } catch { return null; }
+  if (!payload || payload.role !== 'student') return null;
+  const db = getDb();
+  const u = db.prepare("SELECT id, full_name FROM users WHERE id=? AND role='student' AND active=1").get(payload.id);
+  if (!u) return null;
+  const classes = db.prepare(`
+    SELECT c.title FROM class_students cs JOIN classes c ON c.id=cs.class_id
+    WHERE cs.student_id=? AND c.active=1 ORDER BY c.id
+  `).all(u.id).map((c) => c.title);
+  return { id: u.id, full_name: u.full_name, class_name: classes.join(', ').slice(0, 200) };
+}
 
 // Các ô thông tin khách phải điền trước khi làm bài (admin tự chỉnh) — đặt TRƯỚC '/:id'
 publicRouter.get('/info-fields', (req, res) => {
@@ -129,7 +153,8 @@ publicRouter.get('/:id/pdf', (req, res) => {
 
 // Nộp bài: thông tin học sinh + ảnh/PDF bài làm và/hoặc đáp án điền trên giao diện (structured_answers)
 publicRouter.post('/:id/attempts', (req, res, next) => {
-  if (rateLimited(req.ip)) return res.status(429).json({ message: 'Bạn đã nộp quá nhiều bài trong một giờ. Vui lòng thử lại sau.' });
+  req.mockStudent = studentFromRequest(req);
+  if (rateLimited(req)) return res.status(429).json({ message: 'Bạn đã nộp quá nhiều bài trong một giờ. Vui lòng thử lại sau.' });
   next();
 }, uploadMockSubmission.any(), (req, res) => {
   const uploaded = req.files || [];
@@ -141,12 +166,23 @@ publicRouter.post('/:id/attempts', (req, res, next) => {
   if (!exam) return fail(404, 'Không tìm thấy đề thi');
 
   const b = req.body || {};
-  // Kiểm tra thông tin theo đúng các ô admin đã cấu hình (bật/tắt, bắt buộc, ô thêm)
-  const { errors, builtin, extra } = validateInfo(getFields(db), b);
-  const firstErr = Object.values(errors)[0];
-  if (firstErr) return fail(400, firstErr);
-  const grade = parseGrade(builtin.grade);
-  if (!grade) return fail(400, 'Vui lòng chọn khối lớp');
+  const student = req.mockStudent;
+  let builtin, extra, grade;
+  if (student) {
+    // Học sinh đã đăng nhập: không điền thông tin — lấy họ tên + lớp từ tài khoản. Khối: theo đề
+    // (đề TSA/HSA → 12), đề "mọi khối" thì theo khối học sinh đang xem (có thể để trống).
+    builtin = { full_name: student.full_name, class_name: student.class_name, school: '', gpa: null, parent_phone: '' };
+    extra = [];
+    grade = parseGrade(exam.grade) || (exam.track ? 12 : parseGrade(b.grade));
+  } else {
+    // Khách: kiểm tra thông tin theo đúng các ô admin đã cấu hình (bật/tắt, bắt buộc, ô thêm)
+    const v = validateInfo(getFields(db), b);
+    const firstErr = Object.values(v.errors)[0];
+    if (firstErr) return fail(400, firstErr);
+    ({ builtin, extra } = v);
+    grade = parseGrade(builtin.grade);
+    if (!grade) return fail(400, 'Vui lòng chọn khối lớp');
+  }
 
   let structuredJson = null;
   if (b.structured_answers) {
@@ -160,13 +196,13 @@ publicRouter.post('/:id/attempts', (req, res, next) => {
   const aiGrade = needsAiGrading(exam);
   const token = crypto.randomBytes(18).toString('hex');
   const r = db.prepare(`
-    INSERT INTO mock_attempts (exam_id,full_name,grade,class_name,school,gpa,parent_phone,extra_info,files,structured_answers,access_token,ip,submitted_at,grading_status,grading_attempts)
-    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0)
+    INSERT INTO mock_attempts (exam_id,full_name,grade,class_name,school,gpa,parent_phone,extra_info,files,structured_answers,access_token,ip,submitted_at,grading_status,grading_attempts,student_id)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,0,?)
   `).run(exam.id, builtin.full_name, grade, builtin.class_name || '', builtin.school || '', builtin.gpa, builtin.parent_phone || '',
     extra.length ? JSON.stringify(extra) : null,
     uploaded.length ? JSON.stringify(uploaded.map((f) => f.filename)) : null, structuredJson,
-    token, req.ip, new Date().toISOString(), aiGrade ? 'pending' : null);
-  recordSubmit(req.ip);
+    token, req.ip, new Date().toISOString(), aiGrade ? 'pending' : null, student ? student.id : null);
+  recordSubmit(req);
   if (aiGrade) enqueue(r.lastInsertRowid, 'mock');
   res.status(201).json({ id: r.lastInsertRowid, token, grading: aiGrade });
 });
@@ -387,9 +423,11 @@ adminRouter.get('/attempts/list', (req, res) => {
   const examId = parseInt(req.query.exam_id);
   const rows = getDb().prepare(`
     SELECT a.id, a.exam_id, a.full_name, a.grade, a.class_name, a.school, a.gpa, a.parent_phone, a.files, a.structured_answers,
-           a.submitted_at, a.score, a.feedback, a.grading_details, a.graded_by_ai, a.grading_status,
+           a.submitted_at, a.score, a.feedback, a.grading_details, a.graded_by_ai, a.grading_status, a.student_id,
+           u.username student_username,
            e.title exam_title, e.max_score, e.exam_type
     FROM mock_attempts a JOIN mock_exams e ON a.exam_id=e.id
+    LEFT JOIN users u ON u.id=a.student_id
     ${Number.isFinite(examId) ? 'WHERE a.exam_id=?' : ''}
     ORDER BY a.submitted_at DESC
   `).all(...(Number.isFinite(examId) ? [examId] : []));

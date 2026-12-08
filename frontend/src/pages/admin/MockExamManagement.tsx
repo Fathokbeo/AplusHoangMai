@@ -76,10 +76,12 @@ function AttemptsTab({ exams }: { exams: any[] }) {
     await api.delete(`/admin/mock-exams/attempts/${a.id}`);
     toast.success('Đã xóa'); load();
   };
+  // "Lớp 9A · khối 9 · THCS X" — bỏ phần trống (bài nộp bằng tài khoản HS không có trường/ĐTB/SĐT)
+  const classLine = (a: any, sep: string) => [a.class_name ? `Lớp ${a.class_name}` : '', a.grade ? `khối ${a.grade}` : '', a.school].filter(Boolean).join(sep);
   const exportExcel = async () => {
     const XLSX = await import('xlsx');
     const data = visible.map((a, i) => ({
-      'STT': i + 1, 'Thời gian nộp': fmtTime(a.submitted_at), 'Họ tên': a.full_name, 'Khối': a.grade ?? '', 'Lớp': a.class_name, 'Trường': a.school,
+      'STT': i + 1, 'Thời gian nộp': fmtTime(a.submitted_at), 'Họ tên': a.full_name + (a.student_id ? ` (TK ${a.student_username || 'HS'})` : ''), 'Khối': a.grade ?? '', 'Lớp': a.class_name, 'Trường': a.school,
       'ĐTB kì gần nhất': a.gpa, 'SĐT phụ huynh': a.parent_phone, 'Đề thi': a.exam_title,
       ...extraInfoOf(a),
       'Điểm': a.score ?? '', 'Thang điểm': a.max_score, 'Nhận xét': a.feedback || '',
@@ -122,9 +124,9 @@ function AttemptsTab({ exams }: { exams: any[] }) {
               <div key={a.id} className="card" style={{ padding: '0.9rem' }}>
                 <div style={{ display: 'flex', alignItems: 'flex-start', gap: 10 }}>
                   <div style={{ flex: 1, minWidth: 0 }}>
-                    <div style={{ fontWeight: 700 }}>{a.full_name}</div>
-                    <div style={{ fontSize: '0.8rem', color: '#777' }}>Lớp {a.class_name}{a.grade ? ` (khối ${a.grade})` : ''} · {a.school}</div>
-                    <div style={{ fontSize: '0.8rem', color: '#777' }}>ĐTB {a.gpa} · PH {a.parent_phone}</div>
+                    <div style={{ fontWeight: 700 }}>{a.full_name}<AccountBadge a={a} /></div>
+                    <div style={{ fontSize: '0.8rem', color: '#777' }}>{classLine(a, ' · ')}</div>
+                    {(a.gpa != null || a.parent_phone) && <div style={{ fontSize: '0.8rem', color: '#777' }}>{[a.gpa != null ? `ĐTB ${a.gpa}` : '', a.parent_phone ? `PH ${a.parent_phone}` : ''].filter(Boolean).join(' · ')}</div>}
                     <div style={{ fontSize: '0.78rem', color: '#999', marginTop: 2 }}>{a.exam_title} · {fmtTime(a.submitted_at)}</div>
                   </div>
                   <StatusCell a={a} />
@@ -149,8 +151,8 @@ function AttemptsTab({ exams }: { exams: any[] }) {
                   <tr key={a.id}>
                     {/* Họ tên + lớp/khối/trường gộp 1 ô cho gọn */}
                     <td style={{ minWidth: 180 }}>
-                      <div style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>{a.full_name}</div>
-                      <div style={{ fontSize: '0.78rem', color: '#888' }}>Lớp {a.class_name}{a.grade ? ` · khối ${a.grade}` : ''} · {a.school}</div>
+                      <div style={{ fontWeight: 700, whiteSpace: 'nowrap' }}>{a.full_name}<AccountBadge a={a} /></div>
+                      <div style={{ fontSize: '0.78rem', color: '#888' }}>{classLine(a, ' · ')}</div>
                     </td>
                     <td style={{ whiteSpace: 'nowrap' }}>{a.gpa}</td>
                     <td style={{ whiteSpace: 'nowrap' }}><a href={`tel:${a.parent_phone}`} style={{ color: '#1565C0' }}>{a.parent_phone}</a></td>
@@ -177,6 +179,7 @@ function AttemptsTab({ exams }: { exams: any[] }) {
           <div>
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(170px, 1fr))', gap: 10, marginBottom: 14 }}>
               {[
+                ...(detail.student_id ? [['Tài khoản học sinh', detail.student_username || `#${detail.student_id}`]] : []),
                 ['Lớp', detail.class_name], ['Trường', detail.school], ['ĐTB kì gần nhất', detail.gpa],
                 ['SĐT phụ huynh', detail.parent_phone], ['Đề thi', detail.exam_title], ['Nộp lúc', fmtTime(detail.submitted_at)],
                 ...Object.entries(extraInfoOf(detail)),
@@ -595,7 +598,7 @@ export default function MockExamManagement() {
       </Link>
       <h1 className="page-title">Thi thử</h1>
       <p style={{ color: '#888', margin: '-0.5rem 0 1.25rem', fontSize: '0.9rem' }}>
-        Khách vãng lai (không cần đăng nhập) chọn khối ở mục “Thi thử” để xem đề, điền thông tin học sinh khi bắt đầu làm; kết quả gửi về đây.
+        Khách vãng lai (không cần đăng nhập) chọn khối ở mục “Thi thử” để xem đề, điền thông tin học sinh khi bắt đầu làm; học sinh đã đăng nhập làm luôn không cần điền (nhãn “Tài khoản HS”). Kết quả gửi về đây.
       </p>
       <div style={{ display: 'inline-flex', gap: 4, background: '#F0F0F0', borderRadius: 10, padding: 4, marginBottom: 16 }}>
         {([['attempts', `Bài làm (${totalAttempts})`], ['exams', `Đề thi (${exams.length})`], ['info', 'Thông tin cần điền']] as const).map(([k, l]) => (
@@ -680,5 +683,16 @@ function InfoFieldsTab() {
         <button className="btn btn-primary btn-sm" onClick={save} disabled={saving} style={{ marginLeft: 'auto' }}>{saving ? 'Đang lưu…' : 'Lưu'}</button>
       </div>
     </div>
+  );
+}
+
+// Nhãn cho bài nộp bằng tài khoản học sinh (không phải khách tự điền thông tin)
+function AccountBadge({ a }: { a: any }) {
+  if (!a.student_id) return null;
+  return (
+    <span title={`Nộp bằng tài khoản học sinh${a.student_username ? ` ${a.student_username}` : ''}`}
+      style={{ marginLeft: 6, fontSize: '0.68rem', fontWeight: 700, color: '#2E7D32', background: '#E8F5E9', borderRadius: 6, padding: '1px 6px', whiteSpace: 'nowrap', verticalAlign: 'middle' }}>
+      Tài khoản HS
+    </span>
   );
 }

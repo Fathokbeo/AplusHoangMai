@@ -480,6 +480,9 @@ function initSchema() {
   addCol('mock_attempts', 'graded_pages', 'TEXT');
   // Thi thử: các ô thông tin admin tự thêm (JSON [{ key, label, value }])
   addCol('mock_attempts', 'extra_info', 'TEXT');
+  // Thi thử bằng tài khoản học sinh (đã đăng nhập): không phải điền thông tin, bài làm gắn với tài khoản.
+  // NULL = khách vãng lai (điền thông tin như cũ).
+  addCol('mock_attempts', 'student_id', 'INTEGER');
   // Thi thử: loại đề (NULL = theo lớp 6–12, 'tsa' / 'hsa' = thi đánh giá tư duy / năng lực), đề mục trong lớp
   // (Giữa kì I, Cuối kì I… — giống chương "Đại số, Hình học" của bài tập) và video chữa đề.
   addCol('mock_exams', 'track', 'TEXT');

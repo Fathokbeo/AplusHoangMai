@@ -10,6 +10,7 @@ import StructuredAnswerReview from '../../components/StructuredAnswerReview';
 import Modal from '../../components/Modal';
 import { type StudentAnswers } from '../../components/PartsSolver';
 import { toast } from '../../components/Toast';
+import { useAuth } from '../../contexts/AuthContext';
 import { PAGE_MAX } from '../../lib/layout';
 import {
   parsePartsConfig, hasObjectiveParts, hasEssay, emptyStudentAnswers, parseHsaConfig, emptyHsaStudentAnswers,
@@ -82,6 +83,16 @@ function InfoSummary({ fields, values, onEdit }: { fields: InfoField[] | null; v
   );
 }
 
+// Học sinh đã đăng nhập: không cần điền thông tin, bài nộp gắn với tài khoản và gửi về trung tâm
+function StudentNotice({ name }: { name: string }) {
+  return (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', background: '#E8F5E9', borderRadius: 10, padding: '0.7rem 0.9rem', fontSize: '0.85rem', color: '#2E7D32' }}>
+      <CheckCircle2 size={16} style={{ flexShrink: 0 }} />
+      <span>Đang thi bằng tài khoản học sinh <strong style={{ color: '#1A1A2E' }}>{name}</strong> — không cần điền thông tin, kết quả tự gửi về trung tâm.</span>
+    </div>
+  );
+}
+
 // Form điền thông tin theo cấu hình
 function InfoForm({ fields, values, onChange, touched, onTouch }: {
   fields: InfoField[]; values: InfoValues; onChange: (v: InfoValues) => void;
@@ -128,6 +139,8 @@ export function MockExamList() {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const fields = useInfoFields();
+  const { user } = useAuth();
+  const isStudent = user?.role === 'student';
   const [allExams, setAllExams] = useState<any[] | null>(null);
   const [sections, setSections] = useState<any[]>([]);
   const [yearFilter, setYearFilter] = useState<string>('all');
@@ -159,6 +172,7 @@ export function MockExamList() {
   // Bấm "Làm bài": đã có đủ thông tin → vào làm luôn; chưa có → hiện hộp điền (khối điền sẵn theo đề / tab)
   const openStart = (exam: any) => {
     const examGrade = exam.grade && GRADES.includes(Number(exam.grade)) ? String(exam.grade) : '';
+    if (isStudent) { navigate(`/thi-thu/${exam.id}`); return; } // học sinh đã đăng nhập: vào làm luôn
     const s = savedInfo(fields);
     if (s) {
       if (examGrade && s.grade !== examGrade) store.set(INFO_KEY, { ...s, grade: examGrade });
@@ -263,7 +277,9 @@ export function MockExamList() {
           {TRACKS.map((t) => chip(t.key, t.label, '#1565C0'))}
         </div>
 
-        {hasInfo && (
+        {isStudent ? (
+          <div style={{ marginBottom: 16 }}><StudentNotice name={user!.full_name} /></div>
+        ) : hasInfo && (
           <div style={{ marginBottom: 16 }}>
             <InfoSummary fields={fields} values={info} onEdit={() => { setTouched({}); setForm({ exam: null }); }} />
           </div>
@@ -354,6 +370,8 @@ export default function MockExamTake() {
   const { id = '' } = useParams();
   const navigate = useNavigate();
   const fields = useInfoFields();
+  const { user, loading: authLoading } = useAuth();
+  const isStudent = user?.role === 'student';
   const info = savedInfo(fields);
   const [exam, setExam] = useState<any>(null);
   const [notFound, setNotFound] = useState(false);
@@ -412,12 +430,16 @@ export default function MockExamTake() {
   });
 
   const submit = useCallback(async () => {
-    if (!info) return;
+    if (!info && !isStudent) return;
     if (!isHsa && !objective && files.length === 0) { toast.error('Chọn ít nhất một ảnh bài làm'); return; }
     setSubmitting(true);
     try {
       const body = new FormData();
-      Object.entries(info).forEach(([k, v]) => body.append(k, v));
+      if (isStudent) {
+        // Tài khoản học sinh: máy chủ lấy họ tên/lớp từ tài khoản; chỉ gửi khối (đề không ghi khối thì lấy khối đang xem)
+        const g = exam?.grade || (exam?.track ? 12 : store.get<string | number>(GRADE_KEY));
+        if (g && GRADES.includes(Number(g))) body.append('grade', String(g));
+      } else if (info) Object.entries(info).forEach(([k, v]) => body.append(k, v));
       files.forEach((f) => body.append('files', f));
       if (isHsa) body.append('structured_answers', JSON.stringify({ hsa: hsaAnswers }));
       else if (objective) body.append('structured_answers', JSON.stringify(answers));
@@ -429,7 +451,7 @@ export default function MockExamTake() {
     } catch (err: any) {
       toast.error(err.response?.data?.message || 'Nộp bài không thành công, vui lòng thử lại');
     } finally { setSubmitting(false); }
-  }, [id, info, files, answers, hsaAnswers, isHsa, objective]);
+  }, [id, info, isStudent, exam, files, answers, hsaAnswers, isHsa, objective]);
 
   const leaveExam = () => {
     if (confirm('Thoát khỏi bài làm? Các câu đã làm sẽ không được lưu.')) setStep('ready');
@@ -437,7 +459,7 @@ export default function MockExamTake() {
   const retake = () => { store.del(resultKey(id)); setAttempt(null); setResult(null); setStep('ready'); };
 
   // Chưa điền đủ thông tin học sinh → về /thi-thu điền rồi làm luôn đề này (trừ khi đang xem lại kết quả đã nộp)
-  if (fields && !info && !attempt) return <Navigate to={`/thi-thu?lam=${id}`} replace />;
+  if (fields && !authLoading && !isStudent && !info && !attempt) return <Navigate to={`/thi-thu?lam=${id}`} replace />;
 
   if (notFound) return (
     <PublicLayout>
@@ -470,7 +492,8 @@ export default function MockExamTake() {
         ) : (
           <div className="card" style={{ marginTop: '1.25rem' }}>
             <h2 className="section-title" style={{ margin: '0 0 10px' }}>Thông tin học sinh</h2>
-            {info && <InfoSummary fields={fields} values={info} onEdit={() => navigate(`/thi-thu?lam=${id}`)} />}
+            {isStudent ? <StudentNotice name={user!.full_name} />
+              : info && <InfoSummary fields={fields} values={info} onEdit={() => navigate(`/thi-thu?lam=${id}`)} />}
             <button className="btn btn-primary" style={{ width: '100%', justifyContent: 'center', marginTop: 16 }} onClick={start}>
               Bắt đầu làm bài <ChevronRight size={16} />
             </button>
