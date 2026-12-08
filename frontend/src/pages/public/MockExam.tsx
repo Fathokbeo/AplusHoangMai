@@ -94,6 +94,47 @@ function StudentNotice({ name }: { name: string }) {
   );
 }
 
+// "Kết quả của em": các bài thi thử học sinh đã nộp bằng tài khoản, theo khối/kỳ thi đang chọn.
+// Bấm "Xem lại" → mở trang kết quả của bài đó (như lúc vừa nộp).
+function StudentMockResults({ cat, sections }: { cat: string; sections: any[] }) {
+  const navigate = useNavigate();
+  const [rows, setRows] = useState<any[] | null>(null);
+  useEffect(() => { api.get('/student/mock-attempts').then((r) => setRows(r.data)).catch(() => setRows([])); }, []);
+  if (!rows) return <div style={{ color: '#999' }}>Đang tải…</div>;
+  const isTrack = !GRADES.includes(Number(cat));
+  const list = rows.filter((a) => (isTrack ? a.track === cat : !a.track && (!a.grade || Number(a.grade) === Number(cat))));
+  const secName = (id: number | null) => sections.find((s) => s.id === id)?.name;
+  const open = (a: any) => { store.set(resultKey(a.exam_id), { id: a.id, token: a.token }); navigate(`/thi-thu/${a.exam_id}`); };
+  if (!list.length) return (
+    <div className="card" style={{ textAlign: 'center', color: '#888', padding: '2.5rem' }}>
+      Em chưa làm đề thi thử {isTrack ? cat.toUpperCase() : `lớp ${cat}`} nào. Chọn “Tất cả đề” để bắt đầu nhé!
+    </div>
+  );
+  return (
+    <div className="list">
+      {list.map((a) => {
+        const done = a.score !== null && a.score !== undefined;
+        const ratio = done && a.max_score > 0 ? a.score / a.max_score : 0;
+        const tone = !done ? { c: '#888', b: '#F2F2F2' } : ratio >= 0.8 ? { c: '#2E7D32', b: '#E8F5E9' } : ratio >= 0.5 ? { c: '#E65100', b: '#FFF3E0' } : { c: '#C62828', b: '#FFEBEE' };
+        return (
+          <button key={a.id} type="button" className="list-row" onClick={() => open(a)} style={{ width: '100%', textAlign: 'left', background: 'white', border: 'none', cursor: 'pointer' }}>
+            <div className="list-row-main">
+              <div className="list-row-title">{a.exam_title}</div>
+              <div className="list-row-sub">
+                {[secName(a.section_id), new Date(a.submitted_at).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit', year: 'numeric' })].filter(Boolean).join(' · ')}
+              </div>
+            </div>
+            <span style={{ background: tone.b, color: tone.c, fontWeight: 700, fontSize: '0.88rem', padding: '4px 10px', borderRadius: 99, whiteSpace: 'nowrap' }}>
+              {done ? `${a.score}/${a.max_score}` : 'Đang chấm'}
+            </span>
+            <ChevronRight size={18} color="#CCC" />
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
 // Khung trang danh sách: trang công khai (PublicLayout) hoặc nhúng trong khung trang học sinh
 function Shell({ embedded, children }: { embedded: boolean; children: ReactNode }) {
   if (embedded) return <div className="fade-in">{children}</div>;
@@ -174,6 +215,8 @@ export function MockExamList({ embedded = false, levels }: { embedded?: boolean;
     if (ok(g)) return g;
     return limited ? allowed[0] : null; // học sinh: mở sẵn khối đầu tiên em đang học
   });
+  // Ô thả xuống: 'all' | key đề mục (s<id> / rest) | 'results' (Kết quả của em — chỉ trang học sinh)
+  const [sec, setSec] = useState<string>('all');
   const [info, setInfo] = useState<InfoValues>(() => storedInfo());
   const [form, setForm] = useState<{ exam: any | null } | null>(null); // hộp điền thông tin (exam = đề sẽ làm sau khi điền)
   const [touched, setTouched] = useState<Record<string, boolean>>({});
@@ -186,6 +229,7 @@ export function MockExamList({ embedded = false, levels }: { embedded?: boolean;
 
   const pickCat = (c: string) => {
     setCat(c);
+    if (sec !== 'results') setSec('all');
     store.set(GRADE_KEY, c);
     params.set('khoi', c);
     setParams(params, { replace: true });
@@ -254,6 +298,8 @@ export function MockExamList({ embedded = false, levels }: { embedded?: boolean;
     const rest = exams.filter((e) => !groups.some((g) => g.list.includes(e)));
     if (rest.length) groups.push({ key: 'rest', title: groups.length ? 'Đề khác' : null, list: rest });
   } else if (exams.length) groups.push({ key: 'all', title: null, list: exams });
+  const titled = groups.filter((g) => g.title);
+  const shownGroups = groups.some((g) => g.key === sec) ? groups.filter((g) => g.key === sec) : groups;
 
   const chip = (c: string, label: string, accent: string) => {
     const n = allExams ? examsOf(c).length : null;
@@ -299,6 +345,18 @@ export function MockExamList({ embedded = false, levels }: { embedded?: boolean;
           {shownTracks.map((t) => chip(t.key, t.label, '#1565C0'))}
         </div>
 
+        {/* Lọc theo đề mục (Giữa kì I, Cuối kì I…) + mục Kết quả của em (học sinh) */}
+        {cat && (titled.length > 0 || embedded) && (
+          <div style={{ marginBottom: 16 }}>
+            <select className="input" aria-label="Đề mục" value={sec} onChange={(e) => setSec(e.target.value)}
+              style={{ width: 'auto', minWidth: 220, maxWidth: '100%', padding: '0.45rem 0.75rem', fontSize: '0.9rem', fontWeight: 600 }}>
+              <option value="all">Tất cả đề{groups.length ? ` (${exams.length})` : ''}</option>
+              {titled.map((g) => <option key={g.key} value={g.key}>{g.title} ({g.list.length})</option>)}
+              {embedded && <option value="results">Kết quả của em</option>}
+            </select>
+          </div>
+        )}
+
         {isStudent ? (
           <div style={{ marginBottom: 16 }}><StudentNotice name={user!.full_name} /></div>
         ) : hasInfo && (
@@ -309,14 +367,14 @@ export function MockExamList({ embedded = false, levels }: { embedded?: boolean;
 
         {!cat ? (
           <div className="card" style={{ textAlign: 'center', color: '#888', padding: '2.5rem' }}>Chọn khối lớp hoặc kỳ thi TSA / HSA ở trên để xem các đề thi thử.</div>
-        ) : allExams === null ? <div style={{ color: '#999' }}>Đang tải…</div> : exams.length === 0 ? (
+        ) : sec === 'results' ? <StudentMockResults cat={cat} sections={sections} /> : allExams === null ? <div style={{ color: '#999' }}>Đang tải…</div> : exams.length === 0 ? (
           <div className="card" style={{ textAlign: 'center', color: '#888', padding: '2.5rem' }}>
             Hiện chưa có đề thi thử {track ? track.label : `lớp ${cat}`} nào. Quay lại sau nhé!
           </div>
         ) : (
           <>
             <h2 className="section-title" style={{ margin: '0 0 1rem' }}>{track ? `Đề thi thử ${track.full}` : `Đề thi thử lớp ${cat}`}</h2>
-            {groups.map((g) => (
+            {shownGroups.map((g) => (
               <div key={g.key} style={{ marginBottom: 26 }}>
                 {g.title && (
                   <h3 style={{ margin: '0 0 12px', fontSize: '1.02rem', fontWeight: 800, color: '#1A1A2E', display: 'flex', alignItems: 'center', gap: 8, borderLeft: '4px solid #C62828', paddingLeft: 10 }}>
@@ -602,7 +660,7 @@ function ResultCard({ result, fields, onRetake, attempt }: { result: any; fields
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 16 }}>
         <button className="btn btn-ghost btn-sm" onClick={onRetake}><RotateCcw size={14} /> Làm lại đề</button>
         <Link to={listPath} className="btn btn-outline btn-sm">Thử đề khác</Link>
-        <a href="/#contact" className="btn btn-primary btn-sm">Đăng ký học thử</a>
+        {listPath === '/thi-thu' && <a href="/#contact" className="btn btn-primary btn-sm">Đăng ký học thử</a>}
       </div>
     </div>
   );

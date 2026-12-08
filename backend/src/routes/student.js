@@ -27,6 +27,18 @@ function levelsOf(rows) {
   });
   return { grades: [...grades].sort((a, b) => a - b), tracks: [...tracks].sort() };
 }
+// Các bài thi thử học sinh đã nộp bằng tài khoản (mới nhất trước) — mục "Kết quả" ở trang Thi thử.
+// Trả kèm token của chính bài đó để mở lại trang kết quả (/thi-thu/:id) như khi vừa nộp.
+router.get('/mock-attempts', (req, res) => {
+  const rows = getDb().prepare(`
+    SELECT a.id, a.exam_id, a.access_token token, a.submitted_at, a.score, a.grading_status,
+           e.title exam_title, e.max_score, e.grade, e.track, e.section_id, e.active
+    FROM mock_attempts a JOIN mock_exams e ON e.id=a.exam_id
+    WHERE a.student_id=? ORDER BY a.submitted_at DESC LIMIT 300
+  `).all(req.user.id);
+  res.json(rows);
+});
+
 router.get('/levels', (req, res) => {
   const rows = getDb().prepare(`
     SELECT cl.title, co.title course_title, co.category

@@ -102,8 +102,10 @@ export function OutlineBrowser({ basePath, only }: { basePath: string; only?: nu
     api.get('/public/outlines/sections').then((r) => setSections(r.data)).catch(() => setSections([]));
   }, []);
 
+  const [sec, setSec] = useState('all'); // ô thả xuống đề mục (Giữa kì I, Cuối kì I…)
   const pick = (g: number) => {
     setGrade(g);
+    setSec('all');
     try { localStorage.setItem(GRADE_KEY, String(g)); } catch { /* bỏ qua */ }
     params.set('lop', String(g));
     setParams(params, { replace: true });
@@ -126,6 +128,9 @@ export function OutlineBrowser({ basePath, only }: { basePath: string; only?: nu
     const rest = list.filter((o) => !groups.some((g) => g.list.includes(o)));
     if (rest.length) groups.push({ key: 'rest', title: groups.length ? 'Đề cương khác' : null, list: rest });
   }
+
+  const titled = groups.filter((g) => g.title);
+  const shownGroups = groups.some((g) => g.key === sec) ? groups.filter((g) => g.key === sec) : groups;
 
   return (
     <>
@@ -157,6 +162,16 @@ export function OutlineBrowser({ basePath, only }: { basePath: string; only?: nu
         })}
       </div>
 
+      {grade && titled.length > 0 && (
+        <div style={{ marginBottom: 16 }}>
+          <select className="input" aria-label="Đề mục" value={sec} onChange={(e) => setSec(e.target.value)}
+            style={{ width: 'auto', minWidth: 220, maxWidth: '100%', padding: '0.45rem 0.75rem', fontSize: '0.9rem', fontWeight: 600 }}>
+            <option value="all">Tất cả đề cương ({list.length})</option>
+            {titled.map((g) => <option key={g.key} value={g.key}>{g.title} ({g.list.length})</option>)}
+          </select>
+        </div>
+      )}
+
       {!grade ? (
         <div className="card" style={{ textAlign: 'center', color: '#888', padding: '2.5rem' }}>Chọn lớp ở trên để xem các đề cương ôn tập.</div>
       ) : all === null ? <div style={{ color: '#999' }}>Đang tải…</div> : list.length === 0 ? (
@@ -164,7 +179,7 @@ export function OutlineBrowser({ basePath, only }: { basePath: string; only?: nu
       ) : (
         <>
           <h2 className="section-title" style={{ margin: '0 0 1rem' }}>Đề cương lớp {grade}</h2>
-          {groups.map((g) => (
+          {shownGroups.map((g) => (
             <div key={g.key} style={{ marginBottom: 26 }}>
               {g.title && (
                 <h3 style={{ margin: '0 0 12px', fontSize: '1.02rem', fontWeight: 800, color: '#1A1A2E', display: 'flex', alignItems: 'center', gap: 8, borderLeft: '4px solid #C62828', paddingLeft: 10 }}>
