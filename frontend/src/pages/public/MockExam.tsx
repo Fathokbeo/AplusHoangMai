@@ -11,6 +11,7 @@ import Modal from '../../components/Modal';
 import { type StudentAnswers } from '../../components/PartsSolver';
 import { toast } from '../../components/Toast';
 import { useAuth } from '../../contexts/AuthContext';
+import { useStudentLevels, hasLevels, type StudentLevels } from '../../lib/studentLevels';
 import { PAGE_MAX } from '../../lib/layout';
 import {
   parsePartsConfig, hasObjectiveParts, hasEssay, emptyStudentAnswers, parseHsaConfig, emptyHsaStudentAnswers,
@@ -99,7 +100,12 @@ function Shell({ embedded, children }: { embedded: boolean; children: ReactNode 
   return <PublicLayout><section style={{ maxWidth: PAGE_MAX, margin: '0 auto', padding: '2rem' }}>{children}</section></PublicLayout>;
 }
 
-export function StudentMockExams() { return <MockExamList embedded />; }
+// Trang Thi thử của học sinh: chờ biết khối em đang học rồi mới hiện (chỉ hiện đúng khối đó)
+export function StudentMockExams() {
+  const levels = useStudentLevels();
+  if (!levels) return <div style={{ color: '#999', padding: '2rem' }}>Đang tải…</div>;
+  return <MockExamList embedded levels={levels} />;
+}
 
 // Form điền thông tin theo cấu hình
 function InfoForm({ fields, values, onChange, touched, onTouch }: {
@@ -144,7 +150,8 @@ const isCat = (v: unknown): v is string => typeof v === 'string' && (GRADES.incl
 const examCatLabel = (exam: any) => (exam.track ? String(exam.track).toUpperCase() : exam.grade ? `Lớp ${exam.grade}` : 'Mọi khối');
 
 // embedded: hiện trong khung trang học sinh (/student/mock-exams) thay vì trang công khai
-export function MockExamList({ embedded = false }: { embedded?: boolean }) {
+// levels: khối / kỳ thi học sinh đang học → chỉ hiện các khối đó (không suy ra được thì hiện tất cả)
+export function MockExamList({ embedded = false, levels }: { embedded?: boolean; levels?: StudentLevels | null }) {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const fields = useInfoFields();
@@ -153,13 +160,19 @@ export function MockExamList({ embedded = false }: { embedded?: boolean }) {
   const [allExams, setAllExams] = useState<any[] | null>(null);
   const [sections, setSections] = useState<any[]>([]);
   const [yearFilter, setYearFilter] = useState<string>('all');
+  const limited = hasLevels(levels);
+  const shownGrades = limited ? GRADES.filter((g) => levels.grades.includes(g)) : GRADES;
+  const shownTracks = limited ? TRACKS.filter((t) => levels.tracks.includes(t.key)) : TRACKS;
+  const allowed = [...shownGrades.map(String), ...shownTracks.map((t) => t.key)];
   const [cat, setCat] = useState<string | null>(() => {
+    const ok = (v: unknown): v is string => isCat(v) && allowed.includes(v);
     const q = params.get('khoi');
-    if (isCat(q)) return q;
+    if (ok(q)) return q;
     const s = String(storedInfo().grade || '');
-    if (isCat(s)) return s;
+    if (ok(s)) return s;
     const g = String(store.get<string | number>(GRADE_KEY) ?? '');
-    return isCat(g) ? g : null;
+    if (ok(g)) return g;
+    return limited ? allowed[0] : null; // học sinh: mở sẵn khối đầu tiên em đang học
   });
   const [info, setInfo] = useState<InfoValues>(() => storedInfo());
   const [form, setForm] = useState<{ exam: any | null } | null>(null); // hộp điền thông tin (exam = đề sẽ làm sau khi điền)
@@ -261,7 +274,8 @@ export function MockExamList({ embedded = false }: { embedded?: boolean }) {
     <Shell embedded={embedded}>
         <h1 className="page-title" style={{ margin: 0 }}>Thi thử</h1>
         <p style={{ color: '#888', margin: '4px 0 1.25rem', fontSize: '0.9rem' }}>
-          {embedded ? 'Làm đề thi thử ngay trên web, không cần điền thông tin — bài làm gắn với tài khoản của bạn.' : 'Làm đề thi thử miễn phí ngay trên web, không cần tài khoản.'} Chọn khối lớp hoặc kỳ thi TSA / HSA để xem các đề; nộp bài xong hệ thống chấm, trả điểm kèm bài chấm, đáp án và video chữa (nếu có).
+          {embedded ? 'Làm đề thi thử ngay trên web, không cần điền thông tin — bài làm gắn với tài khoản của bạn.' : 'Làm đề thi thử miễn phí ngay trên web, không cần tài khoản.'}{' '}
+          {limited ? `Chỉ hiện đề ${[...shownGrades.map((g) => `lớp ${g}`), ...shownTracks.map((t) => t.label)].join(', ')} — đúng khối em đang học; nộp bài` : 'Chọn khối lớp hoặc kỳ thi TSA / HSA để xem các đề; nộp bài'} xong hệ thống chấm, trả điểm kèm bài chấm, đáp án và video chữa (nếu có).
         </p>
 
         {/* Lọc năm học (chỉ hiện khi có ít nhất 1 năm học) */}
@@ -280,9 +294,9 @@ export function MockExamList({ embedded = false }: { embedded?: boolean }) {
 
         {/* Chọn khối lớp / kỳ thi */}
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16, alignItems: 'center' }}>
-          {GRADES.map((g) => chip(String(g), `Lớp ${g}`, '#C62828'))}
-          <span style={{ width: 1, height: 26, background: '#E0E0E0', margin: '0 4px' }} />
-          {TRACKS.map((t) => chip(t.key, t.label, '#1565C0'))}
+          {shownGrades.map((g) => chip(String(g), `Lớp ${g}`, '#C62828'))}
+          {shownGrades.length > 0 && shownTracks.length > 0 && <span style={{ width: 1, height: 26, background: '#E0E0E0', margin: '0 4px' }} />}
+          {shownTracks.map((t) => chip(t.key, t.label, '#1565C0'))}
         </div>
 
         {isStudent ? (

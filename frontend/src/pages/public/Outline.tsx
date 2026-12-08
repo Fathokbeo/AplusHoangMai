@@ -7,6 +7,7 @@ import useIsMobile from '../../lib/useIsMobile';
 import VideoPlayer from '../../components/VideoPlayer';
 import { PAGE_MAX } from '../../lib/layout';
 import { MOCK_GRADES as GRADES } from '../../lib/mockInfoFields';
+import { useStudentLevels } from '../../lib/studentLevels';
 import { yearsIn } from '../../lib/schoolYear';
 import { BookMarked, PlayCircle, FileText, ExternalLink, ArrowLeft, ChevronRight, Video, FileCheck, Download, Minus, Plus, type LucideIcon } from 'lucide-react';
 
@@ -81,15 +82,19 @@ function OutlineCard({ o, to }: { o: OutlineData; to: string }) {
 }
 
 // Chọn lớp → danh sách đề cương (dùng ở trang công khai và trong trang học của học sinh)
-export function OutlineBrowser({ basePath }: { basePath: string }) {
+// only: chỉ hiện các lớp này (trang học sinh — đúng khối em đang học); không truyền / rỗng = mọi lớp
+export function OutlineBrowser({ basePath, only }: { basePath: string; only?: number[] }) {
   const [params, setParams] = useSearchParams();
+  const shown = only && only.length ? GRADES.filter((g) => only.includes(g)) : GRADES;
   const [all, setAll] = useState<OutlineData[] | null>(null);
   const [sections, setSections] = useState<OutlineSection[]>([]);
   const [yearFilter, setYearFilter] = useState<string>('all');
   const [grade, setGrade] = useState<number | null>(() => {
+    const ok = (v: unknown) => isGrade(v) && shown.includes(Number(v));
     const q = params.get('lop');
-    if (isGrade(q)) return Number(q);
-    try { const s = localStorage.getItem(GRADE_KEY); return isGrade(s) ? Number(s) : null; } catch { return null; }
+    if (ok(q)) return Number(q);
+    try { const s = localStorage.getItem(GRADE_KEY); if (ok(s)) return Number(s); } catch { /* bỏ qua */ }
+    return shown.length < GRADES.length ? shown[0] : null; // học sinh: mở sẵn lớp đầu tiên em đang học
   });
 
   useEffect(() => {
@@ -137,7 +142,7 @@ export function OutlineBrowser({ basePath }: { basePath: string }) {
         </div>
       )}
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 18 }}>
-        {GRADES.map((g) => {
+        {shown.map((g) => {
           const on = grade === g;
           const n = all ? ofGrade(g).length : null;
           return (
@@ -453,14 +458,17 @@ export default function OutlineDetail() {
 }
 
 // ─────────────── Trong trang học của học sinh ───────────────
+// Học sinh chỉ thấy đề cương đúng khối đang học (học TSA / HSA → đề cương lớp 12); không suy ra được → mọi lớp
 export function StudentOutlines() {
+  const levels = useStudentLevels();
+  const only = levels ? [...new Set([...levels.grades, ...(levels.tracks.length ? [12] : [])])] : [];
   return (
     <div className="fade-in">
       <h1 className="page-title">Đề cương</h1>
       <p style={{ color: '#888', margin: '-0.5rem 0 1.25rem', fontSize: '0.9rem' }}>
-        Đề cương ôn tập theo từng lớp: video bài giảng, đáp án và video bài chữa (nếu có).
+        Đề cương ôn tập {only.length ? `lớp ${[...only].sort((x, y) => x - y).join(', ')} — đúng khối em đang học` : 'theo từng lớp'}: video bài giảng, đáp án và video bài chữa (nếu có).
       </p>
-      <OutlineBrowser basePath="/student/outlines" />
+      {levels ? <OutlineBrowser basePath="/student/outlines" only={only} /> : <div style={{ color: '#999' }}>Đang tải…</div>}
     </div>
   );
 }

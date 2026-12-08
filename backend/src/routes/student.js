@@ -10,6 +10,32 @@ const { nextGradingAt } = require('../services/gradingQueue');
 
 router.use(authMiddleware, requireRole('student'));
 
+// Khối / kỳ thi học sinh đang học — để trang Thi thử, Đề cương của học sinh chỉ hiện đúng khối.
+// Không có cột "khối" riêng nên suy ra từ các lớp đang học: tên lớp bắt đầu bằng khối ("9A1", "12A0"),
+// không có thì lấy số khối trong tên khóa học ("Toán 9 ôn thi vào 10" → 9, "Lớp 12" → 12);
+// khóa học danh mục / tên có TSA, HSA → kỳ thi tương ứng. Không suy ra được gì → [] (trang hiện tất cả).
+const GRADE_RE = /(?<!\d)(1[0-2]|[6-9])(?!\d)/;
+function levelsOf(rows) {
+  const grades = new Set(); const tracks = new Set();
+  rows.forEach((r) => {
+    const fromClass = String(r.title || '').trim().match(/^(?:lớp\s*)?(1[0-2]|[6-9])(?!\d)/i);
+    const fromCourse = String(r.course_title || '').match(GRADE_RE);
+    const g = fromClass ? fromClass[1] : fromCourse ? fromCourse[1] : null;
+    if (g) grades.add(Number(g));
+    const text = `${r.category || ''} ${r.course_title || ''} ${r.title || ''}`.toUpperCase();
+    ['TSA', 'HSA'].forEach((t) => { if (new RegExp(`\b${t}\b`).test(text)) tracks.add(t.toLowerCase()); });
+  });
+  return { grades: [...grades].sort((a, b) => a - b), tracks: [...tracks].sort() };
+}
+router.get('/levels', (req, res) => {
+  const rows = getDb().prepare(`
+    SELECT cl.title, co.title course_title, co.category
+    FROM class_students cs JOIN classes cl ON cs.class_id=cl.id LEFT JOIN courses co ON cl.course_id=co.id
+    WHERE cs.student_id=? AND cl.active=1
+  `).all(req.user.id);
+  res.json(levelsOf(rows));
+});
+
 router.get('/my-classes', (req, res) => {
   const db = getDb();
   const classes = db.prepare(`
