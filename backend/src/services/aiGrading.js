@@ -150,7 +150,7 @@ const GRADE_SCHEMA = {
         type: 'OBJECT',
         properties: {
           page: { type: 'INTEGER' },
-          rotate: { type: 'INTEGER', enum: [0, 90, 180, 270], description: '0 chữ đã thẳng; 90 đầu dòng chữ đang quay về bên TRÁI ảnh; 180 chữ lộn ngược; 270 đầu dòng chữ đang quay về bên PHẢI ảnh' },
+          rotate: { type: 'INTEGER', description: 'Chỉ 0, 90, 180 hoặc 270. 0 chữ đã thẳng; 90 đầu dòng chữ đang quay về bên TRÁI ảnh; 180 chữ lộn ngược; 270 đầu dòng chữ đang quay về bên PHẢI ảnh' },
         },
         required: ['page', 'rotate'],
         propertyOrdering: ['page', 'rotate'],

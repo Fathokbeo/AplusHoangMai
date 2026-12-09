@@ -932,6 +932,14 @@ function startGradingWorker() {
     if (scheduleMode() === 'daily') {
       db.prepare("UPDATE submissions SET grading_status='scheduled' WHERE grading_status IN ('pending','grading')").run();
       requeueBannedModelGrades(db);
+      // 06–10/12/2026: schema chấm có enum kiểu số (rotate) → Google từ chối MỌI lượt chấm (400), ~150 bài thành
+      // 'failed'. Đã sửa schema → đưa các bài lỗi về hàng chờ chấm lại đúng 1 lần.
+      const fixKey = 'fix:schema-int-enum-2026-12-10';
+      if (!ranBefore(db, fixKey)) {
+        markRan(db, fixKey);
+        const n = db.prepare("UPDATE submissions SET grading_status='scheduled', grading_attempts=0 WHERE grading_status='failed'").run().changes;
+        if (n) console.warn(`[grading-queue] ♻️ ${n} bài chấm lỗi (schema sai 06–10/12) → chấm lại`);
+      }
       const waiting = db.prepare("SELECT COUNT(*) c FROM submissions WHERE grading_status='scheduled'").get().c;
       if (waiting) {
         scheduledRetryAt = Date.now() + 60_000;
