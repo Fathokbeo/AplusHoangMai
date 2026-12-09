@@ -9,7 +9,7 @@ const { removeGradedFiles } = require('./gradingPages');
 const { batchEnabled, claudeBatchActive } = require('./geminiClient');
 const aiKeys = require('./aiKeys');
 const { lessonsFor, commonErrorHints } = require('./gradingLessons');
-const { scoreStructured, scoreHsa, partMax, round2, rawMaxScore, scaleToTarget, composeAutoFeedback, composeEssayFeedback, essayDetailsOf } = require('./homeworkScoring');
+const { scoreStructured, scoreHsa, partMax, round2, rawMaxScore, scaleToTarget, composeAutoFeedback, composeEssayFeedback, essayDetailsOf, rescoreForKeyChange } = require('./homeworkScoring');
 
 const MAX_ATTEMPTS = 5;            // số lần thử chấm tối đa trước khi đánh dấu thất bại
 const RETRY_DELAY_MS = 30_000;     // chờ trước khi thử lại một bài bị lỗi
@@ -163,6 +163,47 @@ function gradeHsaSubmission(db, K, sub, submissionId) {
   if (K.settle) K.settle(db, submissionId); // nộp nhiều lần → giữ lần có điểm cao nhất
   console.log(`[grading-queue] ✅ Đã chấm bài nộp #${submissionId} (HSA): ${total}/${cfg.questions.length}`);
   return { score: total, feedback, details: det.details };
+}
+
+// Giáo viên SỬA đáp án bài tập → các bài ĐÃ CHẤM tự cập nhật điểm + chi tiết các câu đổi đáp án (KHÔNG gọi AI).
+//  - THPT: chỉ tính lại phần máy chấm (xem homeworkScoring.rescoreForKeyChange), giữ nguyên phần AI đã chấm.
+//  - HSA: chấm tự động 100% → chấm lại toàn bộ bằng gradeHsaSubmission.
+function rescoreAfterKeyEdit(homeworkId, { oldPartsConfig, oldHsaConfig, oldMaxScore } = {}) {
+  let updated = 0, skipped = 0;
+  try {
+    const db = getDb();
+    const hw = db.prepare('SELECT id, parts_config, hsa_config, exam_type, max_score FROM homework WHERE id=?').get(homeworkId);
+    if (!hw) return { updated: 0, skipped: 0 };
+    if (hw.exam_type === 'hsa') {
+      if ((hw.hsa_config || null) === (oldHsaConfig || null)) return { updated: 0, skipped: 0 };
+      const rows = db.prepare("SELECT id FROM submissions WHERE homework_id=? AND grading_status='done' AND score IS NOT NULL").all(hw.id);
+      rows.forEach((r) => {
+        if (active.has(`hw:${r.id}`)) { skipped++; return; }
+        const sub = KINDS.hw.load(db, r.id);
+        if (sub && gradeHsaSubmission(db, KINDS.hw, sub, r.id)) updated++; else skipped++;
+      });
+    } else {
+      const rows = db.prepare(`SELECT id, score, structured_answers, grading_details FROM submissions
+        WHERE homework_id=? AND score IS NOT NULL AND structured_answers IS NOT NULL
+          AND COALESCE(grading_status,'') NOT IN ('pending','scheduled','grading')`).all(hw.id);
+      const upd = db.prepare('UPDATE submissions SET score=?, grading_details=? WHERE id=?');
+      const maxScore = oldMaxScore ?? hw.max_score;
+      db.transaction(() => {
+        rows.forEach((s) => {
+          if (active.has(`hw:${s.id}`)) { skipped++; return; }
+          const r = rescoreForKeyChange({ oldCfg: oldPartsConfig, newCfg: hw.parts_config, structuredAnswers: s.structured_answers, score: s.score, gradingDetails: s.grading_details, maxScore });
+          if (!r) { skipped++; return; }
+          upd.run(r.score, JSON.stringify(r.details), s.id);
+          updated++;
+        });
+      })();
+    }
+    console.log(`[grading-queue] 🔁 Sửa đáp án bài #${hw.id} → tự cập nhật ${updated} bài đã chấm`);
+    return { updated, skipped };
+  } catch (err) {
+    console.error(`[grading-queue] Tự cập nhật điểm sau khi sửa đáp án bài #${homeworkId} lỗi: ${err.message}`);
+    return { updated: 0, skipped: 0 };
+  }
 }
 
 // ── LỊCH CHẤM GOM (tiết kiệm lượt gọi/ngày) ────────────────────────────────────────────────
@@ -963,4 +1004,4 @@ const gradeOne = (submissionId, opts) => gradeRecord('hw', submissionId, opts);
 // Chấm 1 bài làm thi thử
 const gradeMock = (attemptId, opts) => gradeRecord('mock', attemptId, opts);
 
-module.exports = { enqueue, gradeOne, gradeMock, startGradingWorker, runScheduledGrading, nextGradingAt, scheduleMode, queueRegrade, soonAt, inCenterHours, dueToday, _scheduleTick: scheduleTick, _slots: { lastSlotAt, nextSlotAt } };
+module.exports = { enqueue, rescoreAfterKeyEdit, gradeOne, gradeMock, startGradingWorker, runScheduledGrading, nextGradingAt, scheduleMode, queueRegrade, soonAt, inCenterHours, dueToday, _scheduleTick: scheduleTick, _slots: { lastSlotAt, nextSlotAt } };

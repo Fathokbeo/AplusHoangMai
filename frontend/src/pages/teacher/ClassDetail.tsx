@@ -610,8 +610,8 @@ export default function ClassDetail() {
       if (hwFiles.answer) body.append('answer_file', hwFiles.answer);
 
       if (editingHw) {
-        await api.put(`/homework/${editingHw.id}`, body);
-        toast.success('Đã cập nhật');
+        const { data } = await api.put(`/homework/${editingHw.id}`, body);
+        toast.success(data?.message || 'Đã cập nhật'); // sửa đáp án → báo số bài đã tự chấm lại
       } else {
         await api.post(`/classes/${id}/homework`, body);
         toast.success('Đã thêm bài tập');

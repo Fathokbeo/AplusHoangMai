@@ -253,6 +253,80 @@ function scaleToTarget(rawEarned, rawMax, scale) {
 
 const PART_LABEL_TXT = { multiple_choice: 'Trắc nghiệm', true_false: 'Đúng/Sai', short_answer: 'Trả lời ngắn' };
 
+// ── Giáo viên SỬA đáp án → tự cập nhật điểm bài đã chấm (KHÔNG gọi AI) ─────────────────────────
+// Hàm thuần: so cfg cũ/mới, chỉ tính lại các câu ĐỔI đáp án (cũ và mới đều đã có key) thuộc phần máy chấm
+// (HS điền giao diện). Cấu trúc bài đổi (số câu, điểm câu, bật/tắt phần, tự luận, cách chia Đ/S) → null.
+// Trả null nếu không có gì cần đổi, ngược lại { score, details, changed }.
+const OBJ_KEYS = ['multiple_choice', 'true_false', 'short_answer'];
+function normKey(kind, v) {
+  if (kind === 'multiple_choice') return up1(v);
+  if (kind === 'true_false') return (Array.isArray(v) ? v.slice(0, 4) : []).map(up1).join('');
+  return normSA(v);
+}
+function partCount(cfg, key) {
+  const p = cfg[key] || {};
+  return { n: Array.isArray(p.answers) ? p.answers.length : 0, count: parseInt(p.count) || 0 };
+}
+function rescoreForKeyChange({ oldCfg, newCfg, structuredAnswers, score, gradingDetails, maxScore } = {}) {
+  const oc = parsePartsConfig(oldCfg);
+  const nc = parsePartsConfig(newCfg);
+  if (!oc || !nc) return null;
+
+  // Cấu trúc phải giữ nguyên
+  for (const k of OBJ_KEYS) {
+    const oe = partEnabled(oc, k), ne = partEnabled(nc, k);
+    if (oe !== ne) return null;
+    if (!oe) continue;
+    const a = partCount(oc, k), b = partCount(nc, k);
+    if (a.n !== b.n || a.count !== b.count) return null;
+    const pa = partPoints(oc, k), pb = partPoints(nc, k);
+    if (pa.length !== pb.length || pa.some((v, i) => v !== pb[i])) return null;
+  }
+  if (partEnabled(oc, 'essay') !== partEnabled(nc, 'essay') || essayPoints(oc) !== essayPoints(nc)) return null;
+  if (partEnabled(oc, 'true_false') && tfLadder(oc) !== tfLadder(nc)) return null;
+
+  // Câu đổi đáp án
+  let changedQs = [];
+  OBJ_KEYS.forEach((k) => {
+    if (!partEnabled(oc, k)) return;
+    const oa = oc[k].answers || [], na = nc[k].answers || [];
+    oa.forEach((ov, i) => {
+      const nv = na[i];
+      if (keyIsSet(k, ov) && keyIsSet(k, nv) && normKey(k, ov) !== normKey(k, nv)) changedQs.push([k, i]);
+    });
+  });
+  if (!changedQs.length) return null;
+
+  const cmp = JSON.parse(JSON.stringify(oc));
+  changedQs.forEach(([k, i]) => {
+    const nv = nc[k].answers[i];
+    cmp[k].answers[i] = Array.isArray(nv) ? nv.slice() : nv;
+  });
+  const oldDet = scoreStructured(oc, structuredAnswers);
+  const newDet = scoreStructured(cmp, structuredAnswers);
+  changedQs = changedQs.filter(([k]) => oldDet.gradedParts[k] && newDet.gradedParts[k]);
+  if (!changedQs.length) return null;
+  // Phần không được máy chấm không cộng điểm ở cả 2 lần chấm → chênh lệch chỉ đến từ các câu đổi còn lại
+  const deltaRaw = round2(newDet.score - oldDet.score);
+
+  const ms = Number(maxScore);
+  const hi = isFinite(ms) && ms > 0 ? ms : Infinity;
+  const next = round2(Math.max(0, Math.min(hi, (Number(score) || 0) + scaleToTarget(deltaRaw, rawMaxScore(oc), maxScore))));
+
+  let details = gradingDetails;
+  if (typeof details === 'string') { try { details = JSON.parse(details); } catch { details = null; } }
+  details = Array.isArray(details) ? details.slice() : [];
+  const changed = [];
+  changedQs.forEach(([k, i]) => {
+    const label = `${PART_LABEL_TXT[k]} câu ${i + 1}`;
+    changed.push(label);
+    const row = newDet.details.find((d) => d.question === label);
+    if (!row) return;
+    details = details.map((d) => (d && d.question === label ? { ...row } : d));
+  });
+  return { score: next, details, changed };
+}
+
 // Nhận xét khái quát cho phần khách quan (trắc nghiệm/đúng-sai/trả lời ngắn) — KHÔNG dùng AI ở đây,
 // chọn theo MẪU + thang điểm (quy đổi thang 10), theo đúng yêu cầu giáo viên:
 //   >=9đ: khen, không liệt kê lỗi.
@@ -462,6 +536,7 @@ module.exports = {
   saMatch,
   scoreStructured,
   scoreHsa,
+  rescoreForKeyChange,
   composeAutoFeedback,
   essayIssueNote,
   essayDetailsOf,

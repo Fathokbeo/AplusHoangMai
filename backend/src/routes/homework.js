@@ -5,7 +5,7 @@ const fs = require('fs');
 const { getDb } = require('../db/database');
 const { authMiddleware, requireRole } = require('../middleware/auth');
 const { uploadHomework, uploadSubmission } = require('../middleware/upload');
-const { enqueue, runScheduledGrading, nextGradingAt, scheduleMode, queueRegrade, soonAt } = require('../services/gradingQueue');
+const { enqueue, runScheduledGrading, nextGradingAt, scheduleMode, queueRegrade, soonAt, rescoreAfterKeyEdit } = require('../services/gradingQueue');
 const { needsAiGrading, stripAnswers, stripHsaAnswers, parsePartsConfig, partEnabled } = require('../services/homeworkParts');
 const { computeMaxScore } = require('../services/homeworkScoring');
 const { compareVietnameseName } = require('../services/vietnameseName');
@@ -120,6 +120,8 @@ router.put(
     // Kiểu bài (THPT/HSA) + cấu hình câu hỏi + thang điểm: cập nhật ATOMIC khi request có "exam_type"
     // (form giáo viên luôn gửi kèm cả 3) — tránh lẫn cấu hình THPT/HSA cũ khi đổi kiểu bài giữa 2 lần lưu.
     let partsJson; // hoisted: dùng lại bên dưới để biết có cần soạn lại "quy chuẩn nhận xét" không
+    let newHsaJson; // hoisted: đáp án HSA mới (undefined = không đổi)
+    const before = { parts: hw.parts_config, hsa: hw.hsa_config, max: hw.max_score };
     if (exam_type !== undefined) {
       const newExamType = exam_type === 'hsa' ? 'hsa' : 'thpt';
       sets.push('exam_type=?'); vals.push(newExamType);
@@ -127,6 +129,7 @@ router.put(
       sets.push('time_limit_minutes=?'); vals.push(newExamType === 'hsa' ? sanitizeTimeLimit(time_limit_minutes) : null);
       if (newExamType === 'hsa') {
         const hsaJson = sanitizeHsaConfig(hsa_config);
+        newHsaJson = hsaJson;
         sets.push('hsa_config=?'); vals.push(hsaJson);
         sets.push('parts_config=?'); vals.push(null);
         partsJson = null;
@@ -174,7 +177,18 @@ router.put(
     if (partsJson !== undefined || newAnswerFile) {
       scheduleRubricGeneration(hw.id, newAnswerFile || hw.answer_file, partsJson !== undefined ? partsJson : hw.parts_config);
     }
-    res.json({ message: 'Đã cập nhật' });
+    // Đáp án TN/ĐS/TLN (hoặc HSA) vừa đổi → bài đã chấm tự cập nhật điểm các câu đổi đáp án (không gọi AI).
+    let rescored = 0;
+    const partsChanged = partsJson !== undefined && (partsJson || null) !== (before.parts || null);
+    const hsaChanged = newHsaJson !== undefined && (newHsaJson || null) !== (before.hsa || null);
+    if (partsChanged || hsaChanged) {
+      try {
+        rescored = rescoreAfterKeyEdit(hw.id, { oldPartsConfig: before.parts, oldHsaConfig: before.hsa, oldMaxScore: before.max }).updated || 0;
+      } catch (err) {
+        console.error(`[homework] Tự chấm lại sau khi sửa đáp án bài #${hw.id} lỗi: ${err.message}`);
+      }
+    }
+    res.json({ message: rescored ? `Đã cập nhật — tự chấm lại ${rescored} bài theo đáp án mới` : 'Đã cập nhật', rescored });
   }
 );
 
