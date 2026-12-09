@@ -79,7 +79,8 @@ cc.generateClaude = async (model, parts, opts, key) => {
 
   await new Promise((res) => setTimeout(res, 1500)); // key Claude hết "giới hạn/phút" giả của bước 4
   process.env.CLAUDE_API_KEYS = 'sk-ant-api03-FAKEclaudekey1111111111'; // key mới, chưa bị đánh dấu ở bước 4
-  // 5b) Giữ chỗ theo nhóm: ước tính mặc định 0.25 × 1.2 = 0.30/bài; trần 0.70 (đã tiêu 0.01 → còn 0.69)
+  // 5b) Giữ chỗ theo nhóm: ước tính 0.25 × 1.2 = 0.30/bài (đặt qua env, không phụ thuộc mặc định); trần 0.70 (đã tiêu 0.01 → còn 0.69)
+  process.env.CLAUDE_EST_PER_SUBMISSION_USD = '0.25';
   const budget = require('../src/services/claudeBudget');
   process.env.CLAUDE_DAILY_BUDGET_USD = '0.70';
   claudeBehavior = (model) => ({ json: { ok: 'claude' }, model, usage: { costUsd: 0.5 } });

@@ -22,8 +22,10 @@ const round4 = (n) => Math.round((Number(n) || 0) * 10000) / 10000;
 const { AsyncLocalStorage } = require('async_hooks');
 const ticketStore = new AsyncLocalStorage(); // vé giữ chỗ của nhóm đang chấm (đi theo mọi lời gọi async trong nhóm)
 const openTickets = new Set();
-// Chưa đủ dữ liệu → ước tính mặc định mỗi bài (Sonnet + Haiku, Opus chỉ phân xử, batch −50%, có cache). Ghi đè CLAUDE_EST_PER_SUBMISSION_USD
-const DEFAULT_EST_USD = () => (Number(process.env.CLAUDE_EST_PER_SUBMISSION_USD) > 0 ? Number(process.env.CLAUDE_EST_PER_SUBMISSION_USD) : 0.25);
+// Chưa đủ dữ liệu → ước tính mặc định mỗi bài. Đo token thật của 400 bài (12/2026, ~3 trang/bài): mỗi lượt chấm ~11k
+// token vào + ~6k ra → Sonnet lần 1 ≈$0.08, Haiku lần 2 ≈$0.004, Opus phân xử (chỉ ý lệch) ≈$0.06 → ≈$0.14 gọi thường,
+// ≈$0.07 gửi lô. Lấy $0.12 (dư cho bài nhiều trang). Có ≥3 bài Claude chấm thật → dùng trung bình thật. Ghi đè CLAUDE_EST_PER_SUBMISSION_USD
+const DEFAULT_EST_USD = () => (Number(process.env.CLAUDE_EST_PER_SUBMISSION_USD) > 0 ? Number(process.env.CLAUDE_EST_PER_SUBMISSION_USD) : 0.12);
 const SAFETY = 1.2; // giữ dư 20% so với trung bình: bài nhiều trang tốn hơn bài trung bình
 
 let tableReady = false;
