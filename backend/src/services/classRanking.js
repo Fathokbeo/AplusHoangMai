@@ -1,6 +1,6 @@
 // Tổng kết tháng của lớp + điểm trung bình + xếp hạng (rank) theo tháng.
 //
-// Mỗi BÀI TẬP (BTVN) là 1 buổi học, thuộc tháng theo NGÀY TẠO bài. Điểm TB tháng của 1 học sinh (thang 10):
+// Mỗi BÀI TẬP (BTVN) là 1 buổi học, thuộc tháng theo "Ngày" giáo viên ghi ở mục Nhận xét (report_date); chưa ghi → NGÀY TẠO bài. Điểm TB tháng của 1 học sinh (thang 10):
 //   - Điểm BTVN mỗi buổi (quy về thang 10): quá hạn mà chưa có điểm → 0; chưa tới hạn & chưa có điểm → bỏ qua.
 //   - Điểm 10 phút mỗi buổi (giáo viên nhập ở mục Nhận xét): không có → BỎ QUA (không tính 0).
 //   - Điểm kiểm tra cuối tháng: HỆ SỐ 2.
@@ -17,9 +17,11 @@ function isOverdue(dueDate, nowIso) {
   return dueDate ? nowIso > dueDate : false;
 }
 
-// Mốc thời gian "thuộc tháng nào" của một bài tập: NGÀY TẠO bài (không có thì hạn nộp).
+// Mốc thời gian "thuộc tháng nào" của một bài tập: "Ngày" buổi học giáo viên ghi ở mục Nhận xét (report_date,
+// 'YYYY-MM-DD' giờ VN); chưa ghi → NGÀY TẠO bài (không có thì hạn nộp).
+const isYmd = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
 function monthAnchor(hw) {
-  return hw.created_at || hw.due_date || null;
+  return (isYmd(hw.report_date) && hw.report_date) || hw.created_at || hw.due_date || null;
 }
 
 // Tháng 'YYYY-MM' theo GIỜ VIỆT NAM (UTC+7) của một mốc thời gian; null nếu không hợp lệ.
@@ -27,6 +29,7 @@ function monthAnchor(hw) {
 const VN_OFFSET_MS = 7 * 3600e3;
 function ymOf(v) {
   if (!v) return null;
+  if (isYmd(v)) return String(v).slice(0, 7); // ngày buổi học (đã là giờ VN)
   let str = String(v);
   if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(str)) str = str.replace(' ', 'T') + 'Z';
   const t = new Date(str).getTime();
@@ -35,10 +38,19 @@ function ymOf(v) {
   return `${d.getUTCFullYear()}-${String(d.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 const isYm = (v) => /^\d{4}-\d{2}$/.test(String(v || ''));
+// Ngày 'YYYY-MM-DD' (giờ VN) của mốc — để xếp các buổi trong tháng theo đúng ngày học
+function ymdOf(v) {
+  if (!v) return '';
+  if (isYmd(v)) return String(v);
+  let str = String(v);
+  if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/.test(str)) str = str.replace(' ', 'T') + 'Z';
+  const t = new Date(str).getTime();
+  return isNaN(t) ? '' : new Date(t + VN_OFFSET_MS).toISOString().slice(0, 10);
+}
 
 // Danh sách các tháng ('YYYY-MM', mới nhất trước) có bài tập trong lớp — để giáo viên xem lại lịch sử xếp hạng.
 function classMonths(db, classId) {
-  const homeworks = db.prepare('SELECT due_date,created_at FROM homework WHERE class_id=?').all(classId);
+  const homeworks = db.prepare('SELECT due_date,created_at,report_date FROM homework WHERE class_id=?').all(classId);
   const set = new Set();
   homeworks.forEach((hw) => { const ym = ymOf(monthAnchor(hw)); if (ym) set.add(ym); });
   return [...set].sort().reverse();
@@ -55,8 +67,10 @@ function classMonthlySummary(db, classId, month, nowIso) {
     SELECT u.id, u.username, u.full_name, cs.sort_order FROM class_students cs
     JOIN users u ON cs.student_id=u.id WHERE cs.class_id=? AND u.active=1
   `).all(classId);
-  const sessions = db.prepare('SELECT id,title,due_date,created_at,max_score FROM homework WHERE class_id=? ORDER BY created_at, id')
-    .all(classId).filter((hw) => ymOf(monthAnchor(hw)) === ym);
+  const sessions = db.prepare('SELECT id,title,due_date,created_at,report_date,max_score FROM homework WHERE class_id=? ORDER BY created_at, id')
+    .all(classId).filter((hw) => ymOf(monthAnchor(hw)) === ym)
+    .map((hw) => ({ ...hw, day: ymdOf(monthAnchor(hw)) }))
+    .sort((a, b) => (a.day < b.day ? -1 : a.day > b.day ? 1 : 0)); // ổn định: cùng ngày giữ thứ tự tạo bài
 
   const hwIds = sessions.map((h) => h.id);
   const ph = hwIds.map(() => '?').join(',');
@@ -111,7 +125,7 @@ function classMonthlySummary(db, classId, month, nowIso) {
 
   return {
     month: ym, current_month: currentYm, ranked_total: rankedTotal,
-    sessions: sessions.map((h) => ({ id: h.id, title: h.title, created_at: h.created_at, due_date: h.due_date, max_score: h.max_score })),
+    sessions: sessions.map((h) => ({ id: h.id, title: h.title, created_at: h.created_at, due_date: h.due_date, report_date: h.report_date || null, day: h.day, max_score: h.max_score })),
     students: rows,
   };
 }
@@ -197,7 +211,7 @@ function monthlyTopStudents(db, { months = 6, limit = 5, nowIso } = {}) {
   const nowYm = ymOf(now);
   const classes = db.prepare('SELECT id,title FROM classes WHERE active=1').all();
   const hwMonths = new Set();
-  db.prepare('SELECT h.created_at,h.due_date FROM homework h JOIN classes cl ON h.class_id=cl.id WHERE cl.active=1').all()
+  db.prepare('SELECT h.created_at,h.due_date,h.report_date FROM homework h JOIN classes cl ON h.class_id=cl.id WHERE cl.active=1').all()
     .forEach((hw) => { const ym = ymOf(monthAnchor(hw)); if (ym && ym <= nowYm) hwMonths.add(ym); });
   const ymList = [...hwMonths].sort().reverse().slice(0, months);
   if (ymList.length === 0) return [];

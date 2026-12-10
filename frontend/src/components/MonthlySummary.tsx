@@ -11,8 +11,9 @@ import { CalendarRange, Download, FileSpreadsheet, Loader2 } from 'lucide-react'
 
 const fmt = (n: number | null | undefined) => (n === null || n === undefined ? '—' : String(Math.round(n * 100) / 100).replace('.', ','));
 const monthLabel = (ym: string) => { const [y, m] = (ym || '').split('-'); return y && m ? `${parseInt(m)}/${y}` : ym; };
-// Ngày (giờ VN) của mốc tạo bài: "dd/mm"
+// Ngày (giờ VN) của buổi: "dd/mm" — s.day = "Ngày" ghi ở mục Nhận xét, chưa ghi thì ngày tạo bài
 function dayLabel(v: string) {
+  if (/^\d{4}-\d{2}-\d{2}$/.test(v || '')) return `${v.slice(8, 10)}/${v.slice(5, 7)}`;
   const s = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(v) ? v.replace(' ', 'T') + 'Z' : v;
   const t = new Date(s).getTime();
   if (isNaN(t)) return '';
@@ -85,7 +86,7 @@ function ScoreTable({ data, forPdf, onSaveTest }: { data: any; forPdf: boolean; 
           <th rowSpan={2} style={{ ...th, ...stick(34, '#FAFAFA'), textAlign: 'left', minWidth: forPdf ? undefined : NAME_W }}>Họ và tên</th>
           {sessions.map((s, i) => (
             <th key={s.id} colSpan={2} title={s.title} style={{ ...th, color: '#1A1A2E', whiteSpace: 'normal', verticalAlign: 'top' }}>
-              Buổi {i + 1}<span style={{ fontWeight: 500, color: '#999', fontSize: fs * 0.72 }}> · {dayLabel(s.created_at)}</span>
+              Buổi {i + 1}<span style={{ fontWeight: 500, color: '#999', fontSize: fs * 0.72 }}> · {dayLabel(s.day || s.created_at)}</span>
               {s.title && (
                 // Tên bài: xuống dòng trong khung cột, tối đa 3 dòng (di chuột để xem đủ)
                 <div style={{ width: forPdf ? undefined : 130, margin: '2px auto 0', fontWeight: 600, color: '#C62828', fontSize: fs * 0.8, lineHeight: 1.25,
@@ -255,7 +256,7 @@ async function exportExcel(data: any) {
   const note = blank(); note[0] = 'ĐTB = (tổng BTVN + tổng 10 phút + 2 × KT cuối tháng) ÷ (số điểm BTVN + số điểm 10 phút + 2). BTVN quá hạn chưa nộp tính 0; buổi không có điểm 10 phút bỏ qua; không có điểm KT cuối tháng tính 0.';
   const h1 = blank(); const h2 = blank();
   h1[0] = 'STT'; h1[1] = 'Họ và tên';
-  sessions.forEach((s, i) => { h1[2 + i * 2] = `Buổi ${i + 1} (${dayLabel(s.created_at)})${s.title ? `: ${s.title}` : ''}`; h2[2 + i * 2] = 'BTVN'; h2[3 + i * 2] = '10p'; });
+  sessions.forEach((s, i) => { h1[2 + i * 2] = `Buổi ${i + 1} (${dayLabel(s.day || s.created_at)})${s.title ? `: ${s.title}` : ''}`; h2[2 + i * 2] = 'BTVN'; h2[3 + i * 2] = '10p'; });
   const kt = 2 + sessions.length * 2;
   h1[kt] = 'KT cuối tháng (hệ số 2)'; h1[kt + 1] = 'ĐTB'; h1[kt + 2] = 'Hạng';
 
