@@ -409,6 +409,40 @@ const groupOf = (schema) => ({
 const GROUP_GRADE_SCHEMA = groupOf(GRADE_SCHEMA);
 const GROUP_REVIEW_SCHEMA = groupOf(REVIEW_SCHEMA);
 
+// Chỉ gửi các trang đáp án cần chấm (answerKeyPages) thay vì cả file PDF. ANSWER_KEY_TRIM=on/off ghi đè mặc định.
+const ANSWER_KEY_TRIM_DEFAULT = false;
+const answerKeyTrimOn = () => (process.env.ANSWER_KEY_TRIM ? process.env.ANSWER_KEY_TRIM === 'on' : ANSWER_KEY_TRIM_DEFAULT);
+
+// Phạm vi AI cần chấm (scope do hàng đợi truyền vào) + các khối prompt phụ thuộc phạm vi. Bài cũ (không cfg) → chấm
+// toàn bộ kiểu tự luận. Dùng chung cho gradeGroup và việc chọn trang đáp án (answerKeyPages) để 2 bên khớp nhau.
+function gradingScope(cfg, scope = null, gradingNote = '') {
+  const gradePart = (k) => {
+    if (!cfg) return false;
+    if (k === 'essay') return scope ? !!scope.essay : partEnabled(cfg, 'essay');
+    return partEnabled(cfg, k) && (scope ? !!scope[k] : true);
+  };
+  const objOnly = { multiple_choice: gradePart('multiple_choice'), true_false: gradePart('true_false'), short_answer: gradePart('short_answer') };
+  const gradeObjective = objOnly.multiple_choice || objOnly.true_false || objOnly.short_answer;
+  const gradeEssay = cfg ? gradePart('essay') : true;
+  const hasNote = !!(gradingNote && gradingNote.trim());
+  const noteBlock = hasNote
+    ? `\nGHI CHÚ CHẤM CỦA GIÁO VIÊN (ƯU TIÊN CAO NHẤT):\n"""${gradingNote.trim()}"""\n`
+    : '';
+  const answerKeyBlock = gradeObjective
+    ? `\nĐÁP ÁN CÁC PHẦN KHÁCH QUAN (key chính thức):\n${describeAnswerKey(cfg, objOnly)}\n`
+    : '';
+  const scopeNames = [];
+  if (objOnly.multiple_choice) scopeNames.push('TRẮC NGHIỆM');
+  if (objOnly.true_false) scopeNames.push('ĐÚNG/SAI');
+  if (objOnly.short_answer) scopeNames.push('TRẢ LỜI NGẮN');
+  if (gradeEssay) scopeNames.push('TỰ LUẬN');
+  const scopeBlock = cfg
+    ? `\nCHỈ CHẤM CÁC PHẦN SAU (phần khác hệ thống đã tự chấm, BỎ QUA, không liệt kê): ${scopeNames.join(', ') || '(không có)'}\n`
+    : '';
+
+  return { objOnly, gradeObjective, gradeEssay, hasNote, noteBlock, answerKeyBlock, scopeBlock };
+}
+
 // ── CHẤM 1 NHÓM HỌC SINH (cùng bài tập, cùng phạm vi chấm) ──────────────────────────────────
 // Nhiều học sinh trong CÙNG một lượt gọi → tiết kiệm lượt gọi/ngày (giới hạn RPD của Google); đề + đáp án
 // chỉ gửi 1 lần cho cả nhóm. Quy trình mỗi học sinh giữ nguyên: 2 lần chấm độc lập (2 lượt gọi cho CẢ nhóm),
@@ -424,16 +458,7 @@ function gradeGroup(common, students) {
 async function gradeGroupInner(common, students) {
   const { answerFilePath, maxScore = 10, gradingNote = '', partsConfig = null, scope = null, models: modelsOverride = null, realtime = false, lessons = [], hints = [] } = common;
   const cfg = parsePartsConfig(partsConfig);
-
-  // Phần nào AI cần chấm (scope do hàng đợi truyền vào). Bài cũ (không cfg) → chấm toàn bộ kiểu tự luận.
-  const gradePart = (k) => {
-    if (!cfg) return false;
-    if (k === 'essay') return scope ? !!scope.essay : partEnabled(cfg, 'essay');
-    return partEnabled(cfg, k) && (scope ? !!scope[k] : true);
-  };
-  const objOnly = { multiple_choice: gradePart('multiple_choice'), true_false: gradePart('true_false'), short_answer: gradePart('short_answer') };
-  const gradeObjective = objOnly.multiple_choice || objOnly.true_false || objOnly.short_answer;
-  const gradeEssay = cfg ? gradePart('essay') : true;
+  const { objOnly, gradeObjective, gradeEssay, hasNote, noteBlock, answerKeyBlock, scopeBlock } = gradingScope(cfg, scope, gradingNote);
   const hasAnswerFile = !!answerFilePath && fs.existsSync(answerFilePath);
 
   // ── Chuẩn bị bài làm từng học sinh (lỗi riêng em nào thì chỉ em đó lỗi) ──────────────────
@@ -459,13 +484,6 @@ async function gradeGroupInner(common, students) {
   if (!S.length) return results;
   const multi = S.length > 1;
 
-  const hasNote = !!(gradingNote && gradingNote.trim());
-  const noteBlock = hasNote
-    ? `\nGHI CHÚ CHẤM CỦA GIÁO VIÊN (ƯU TIÊN CAO NHẤT):\n"""${gradingNote.trim()}"""\n`
-    : '';
-  const answerKeyBlock = gradeObjective
-    ? `\nĐÁP ÁN CÁC PHẦN KHÁCH QUAN (key chính thức):\n${describeAnswerKey(cfg, objOnly)}\n`
-    : '';
   // Sổ kinh nghiệm: giáo viên đã sửa điểm AI trước đây và ghi lý do → AI phải tuân theo khi gặp tình huống tương tự
   const hasLessons = Array.isArray(lessons) && lessons.length > 0;
   const lessonBlock = hasLessons
@@ -474,15 +492,6 @@ async function gradeGroupInner(common, students) {
   // Lỗi nhiều em đã mắc ở chính đề này → chỉ để soi kỹ, không được mặc định trừ điểm
   const hintBlock = Array.isArray(hints) && hints.length
     ? `\nLỖI NHIỀU HỌC SINH ĐÃ MẮC Ở ĐỀ NÀY (CHỈ để soi thật kỹ đúng các chỗ này; TUYỆT ĐỐI không mặc định trừ điểm — chỉ trừ khi THẤY ĐÚNG lỗi đó trong bài của học sinh đang chấm):\n${hints.map((h) => `- ${h}`).join('\n')}\n`
-    : '';
-
-  const scopeNames = [];
-  if (objOnly.multiple_choice) scopeNames.push('TRẮC NGHIỆM');
-  if (objOnly.true_false) scopeNames.push('ĐÚNG/SAI');
-  if (objOnly.short_answer) scopeNames.push('TRẢ LỜI NGẮN');
-  if (gradeEssay) scopeNames.push('TỰ LUẬN');
-  const scopeBlock = cfg
-    ? `\nCHỈ CHẤM CÁC PHẦN SAU (phần khác hệ thống đã tự chấm, BỎ QUA, không liệt kê): ${scopeNames.join(', ') || '(không có)'}\n`
     : '';
 
   const ruleLines = [];
@@ -544,8 +553,16 @@ CÁCH CHẤM BẮT BUỘC (để không cho điểm sai):
 CÁCH ĐỌC ẢNH: ảnh có thể nằm ngang/lộn ngược — tự xoay khi đọc; chữ viết tay có thể xấu, mờ, nghiêng, tẩy xóa — đọc thật kỹ từng dòng, dùng ngữ cảnh toán học để nhận đúng số, dấu, phân số, lũy thừa. Phần bị gạch xóa không tính. Bỏ qua mọi dấu chấm/điểm bằng mực đỏ của người khác nếu có trên ảnh — tự chấm độc lập. Khi chữ xấu, mờ, sửa đè hoặc viết hai đáp án: chọn cách hiểu có lợi cho học sinh nếu hợp lí; phần không đọc được thì đánh dấu illegible=true / illegible_pages để giáo viên xem lại.
 ${hasAnswerFile ? '\nTài liệu đính kèm ngay sau đây là FILE ĐÁP ÁN / HƯỚNG DẪN CHẤM chính thức (lấy đáp án và biểu điểm từng ý ở đây).' : ''}`;
 
+  let keyParts = null;
+  if (hasAnswerFile && answerKeyTrimOn()) {
+    keyParts = await require('./answerKeyPages').answerKeyParts(answerFilePath, { contextText: `${scopeBlock}${answerKeyBlock}${noteBlock}`, generateJson, models: liteModels() });
+    if (keyParts && keyParts.meta) {
+      console.log(`[AI grading] đáp án: gửi trang ${keyParts.meta.pages.join(',')} / ${keyParts.meta.total} trang`);
+    }
+  }
+
   const baseParts = [{ text: intro }];
-  if (hasAnswerFile) baseParts.push({ text: 'FILE ĐÁP ÁN / HƯỚNG DẪN CHẤM:' }, buildInlinePart(answerFilePath));
+  if (hasAnswerFile) baseParts.push(...(keyParts || [{ text: 'FILE ĐÁP ÁN / HƯỚNG DẪN CHẤM:' }, buildInlinePart(answerFilePath)]));
   // Điểm cache cho Claude (Gemini bỏ qua): phần đầu (luật + đáp án) dùng chung cho MỌI nhóm của đề này
   withCacheBreak(baseParts[baseParts.length - 1]);
 
@@ -1027,4 +1044,4 @@ function normalizeExtractedKey(parsed, cfg) {
   return out;
 }
 
-module.exports = { withRole, gradeSubmission, gradeGroup, verifyPageRotation, extractAnswerKey, generateFeedbackRubric, normalizeResult, gradingModels, strongModels, fallbackModels, preciseModels, BANNED_MODELS };
+module.exports = { gradingScope, liteModels, withRole, gradeSubmission, gradeGroup, verifyPageRotation, extractAnswerKey, generateFeedbackRubric, normalizeResult, gradingModels, strongModels, fallbackModels, preciseModels, BANNED_MODELS };

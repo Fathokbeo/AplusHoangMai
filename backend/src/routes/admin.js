@@ -444,4 +444,34 @@ router.post('/ai-lessons', (req, res) => {
   res.json({ id, message: 'Đã thêm kinh nghiệm' });
 });
 
+// ── Xem thử việc chọn trang đáp án cần chấm (answerKeyPages) trên 1 bài tập thật — chỉ admin, gọi model nhẹ 1 lần ──
+// ?refresh=1 → hỏi AI chọn lại. Phạm vi = chỉ TỰ LUẬN (như khi học sinh điền phần khách quan trên giao diện).
+router.get('/answer-key-pages/:hwId', async (req, res) => {
+  const hw = getDb().prepare('SELECT id, title, answer_file, parts_config, grading_note FROM homework WHERE id=?').get(req.params.hwId);
+  if (!hw) return res.status(404).json({ message: 'Không tìm thấy bài tập' });
+  if (!hw.answer_file || !/\.pdf$/i.test(hw.answer_file)) return res.json({ id: hw.id, title: hw.title, skip: 'không có file đáp án PDF' });
+  const filePath = path.join(__dirname, '../../uploads/homework', path.basename(hw.answer_file));
+  if (!fs.existsSync(filePath)) return res.json({ id: hw.id, title: hw.title, skip: 'thiếu file' });
+  try {
+    const { gradingScope, liteModels } = require('../services/aiGrading');
+    const { parsePartsConfig } = require('../services/homeworkParts');
+    const akp = require('../services/answerKeyPages');
+    const cfg = parsePartsConfig(hw.parts_config);
+    const scope = cfg ? { multiple_choice: false, true_false: false, short_answer: false, essay: true } : null;
+    const b = gradingScope(cfg, scope, hw.grading_note || '');
+    const contextText = `${b.scopeBlock}${b.answerKeyBlock}${b.noteBlock}`;
+    const store = new Map();
+    const sel = await akp.chooseAndStore(filePath, 'preview', store, { contextText, generateJson: require('../services/geminiClient').generateJson, models: liteModels() });
+    const texts = await akp.pdfPageTexts(filePath);
+    res.json({
+      id: hw.id, title: hw.title, total: texts.length, context: contextText.trim(),
+      picked: sel ? sel.picked : null, labels: sel ? sel.labels : null, pages: sel ? sel.pages : null,
+      stored: store.get('preview') || null,
+      snippets: (sel ? sel.pages : []).map((p) => ({ page: p, text: String(texts[p - 1] || '').replace(/\s+/g, ' ').slice(0, 240) })),
+    });
+  } catch (e) {
+    res.status(500).json({ message: e.message });
+  }
+});
+
 module.exports = router;

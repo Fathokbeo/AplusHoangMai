@@ -112,6 +112,35 @@ async function renderPdfPages(filePath) {
   }
 }
 
+// Vẽ CHỈ các trang được chọn (1-based) của file PDF ra ảnh JPEG (chạy qua hàng đợi xử lý ảnh).
+// Trả về [{ page, jpeg (Buffer) }] theo đúng thứ tự pages yêu cầu.
+async function renderPdfPageImages(filePath, pages) {
+  const list = Array.isArray(pages) ? pages.filter((p) => Number.isInteger(p) && p >= 1) : [];
+  if (!list.length) return [];
+  return withImageSlot(async () => {
+    const { PDFParse } = require('pdf-parse');
+    const parser = new PDFParse({ data: fs.readFileSync(filePath) });
+    try {
+      const shot = await parser.getScreenshot({ partial: list, desiredWidth: PDF_RENDER_WIDTH, imageBuffer: true, imageDataUrl: false });
+      const byNum = new Map();
+      for (const pg of shot.pages || []) {
+        const img = await loadImage(Buffer.from(pg.data));
+        const c = drawOriented(img, 1, MAX_EDGE);
+        const jpeg = c.toBuffer('image/jpeg', 88);
+        c.width = 1; c.height = 1; // trả bộ nhớ canvas ngay
+        byNum.set(pg.pageNumber, jpeg);
+      }
+      const out = [];
+      for (const p of list) {
+        if (byNum.has(p)) out.push({ page: p, jpeg: byNum.get(p) });
+      }
+      return out;
+    } finally {
+      await parser.destroy().catch(() => {});
+    }
+  });
+}
+
 // ── Giới hạn số việc xử lý ảnh chạy CÙNG LÚC trên cả server ─────────────────────────────────
 // Giải mã 1 ảnh điện thoại 12MP tốn ~48MB RAM. Đợt chấm gom chạy nhiều nhóm song song, mỗi nhóm giải mã cả
 // chục ảnh cùng lúc → vài GB RAM → VPS giết tiến trình giữa đợt chấm, bài nằm "chờ chấm" mãi (lỗi 03–04/12/2026).
@@ -981,7 +1010,7 @@ function gradedPagesForStudent(raw) {
 }
 
 module.exports = {
-  preparePages, preparePagesRaw,
+  preparePages, preparePagesRaw, renderPdfPageImages,
   // Vẽ kết quả lên ảnh cũng giải mã ảnh → cùng hàng đợi xử lý ảnh
   renderGradedPages: (...args) => withImageSlot(() => renderGradedPages(...args)),
   orientationPreview: (...args) => withImageSlot(() => orientationPreview(...args)),

@@ -30,6 +30,20 @@ function withCacheBreak(part) {
   return part;
 }
 
+// Tạo bản sao sâu bỏ hết cache_control (dùng cho Batch API: ghi cache +25% giá mà lô gần như không đọc lại)
+function stripCacheControl(val) {
+  if (Array.isArray(val)) return val.map(stripCacheControl);
+  if (val && typeof val === 'object') {
+    const out = {};
+    for (const [k, v] of Object.entries(val)) {
+      if (k === 'cache_control') continue;
+      out[k] = stripCacheControl(v);
+    }
+    return out;
+  }
+  return val;
+}
+
 // Chuyển schema kiểu Gemini (TYPE viết hoa, propertyOrdering) → JSON Schema chuẩn cho Claude
 function toJsonSchema(geminiSchema) {
   if (!geminiSchema || typeof geminiSchema !== 'object') return geminiSchema;
@@ -586,7 +600,7 @@ async function flushLot(key) {
 
 async function generateClaudeBatch(model, parts, opts = {}, key) {
   if (!key) throw new Error('Chưa có API key Claude');
-  const params = buildParams(model, parts, opts);
+  const params = stripCacheControl(buildParams(model, parts, opts));
   const body = JSON.stringify(params);
   const keyHash = sha256(key);
   const customId = sha256(body + keyHash).slice(0, 60);
@@ -635,6 +649,7 @@ module.exports = {
   isClaudeModel,
   isClaudeKey,
   withCacheBreak,
+  stripCacheControl,
   toJsonSchema,
   toClaudeContent,
   buildParams,
