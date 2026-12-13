@@ -151,7 +151,7 @@ function Card({ data, isMobile, forPdf = false, months, onMonth, onDownload, onD
   const top = scored.length ? Math.max(...scored.map((s: any) => s[avgKey])) : null;
   const testsIn = data.students.filter((s: any) => s.test !== null).length;
   const stats = [
-    { label: 'Số buổi trong tháng', value: String(data.sessions.length), sub: 'tính theo ngày tạo BTVN' },
+    { label: 'Số buổi trong tháng', value: String(data.sessions.length), sub: 'theo Ngày ở Nhận xét (chưa ghi → ngày tạo bài)' },
     { label: 'Điểm TB cả lớp', value: fmt(classAvg === null ? null : Math.round(classAvg * 100) / 100), sub: `${scored.length}/${data.students.length} HS có điểm` },
     { label: 'Điểm TB cao nhất', value: fmt(top), sub: top === null ? 'chưa có điểm' : `${scored.filter((s: any) => s[avgKey] === top).length} HS đạt mức này` },
     { label: 'Kiểm tra cuối tháng', value: `${testsIn}/${data.students.length}`, sub: forPdf ? 'thiếu điểm KT tính 0' : 'chưa có điểm thì tạm chưa tính vào ĐTB' },

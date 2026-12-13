@@ -1,6 +1,6 @@
 // Tổng kết tháng của lớp + điểm trung bình + xếp hạng (rank) theo tháng.
 //
-// Mỗi BÀI TẬP (BTVN) là 1 buổi học, thuộc tháng theo "Ngày" giáo viên ghi ở mục Nhận xét (report_date, từ 12/2026); chưa ghi / tháng cũ → NGÀY TẠO bài. Điểm TB tháng của 1 học sinh (thang 10):
+// Mỗi BÀI TẬP (BTVN) là 1 buổi học, thuộc tháng theo "Ngày" giáo viên ghi ở mục Nhận xét (report_date, ưu tiên nhất, từ 12/2026); chưa ghi Ngày / không có nhận xét → NGÀY TẠO bài. Các buổi xếp theo ngày đó. Điểm TB tháng của 1 học sinh (thang 10):
 //   - Điểm BTVN mỗi buổi (quy về thang 10): quá hạn mà chưa có điểm → 0; chưa tới hạn & chưa có điểm → bỏ qua.
 //   - Điểm 10 phút mỗi buổi (giáo viên nhập ở mục Nhận xét): không có → BỎ QUA (không tính 0).
 //   - Điểm kiểm tra cuối tháng: HỆ SỐ 2.
@@ -19,16 +19,13 @@ function isOverdue(dueDate, nowIso) {
 
 // Mốc thời gian "thuộc tháng nào" của một bài tập: "Ngày" buổi học giáo viên ghi ở mục Nhận xét (report_date,
 // 'YYYY-MM-DD' giờ VN); chưa ghi → NGÀY TẠO bài (không có thì hạn nộp).
-// Chỉ áp dụng từ tháng 12/2026 (thầy yêu cầu giữ nguyên các tháng cũ): bài tạo TRƯỚC tháng này, hoặc ghi Ngày rơi
-// vào tháng trước đó → vẫn tính theo ngày tạo như cũ, không chuyển bài vào/ra các tháng đã qua.
+// Có ghi Ngày → LUÔN ưu tiên Ngày đó (kể cả bài tạo từ tháng trước, vd tạo 30/11 cho buổi 02/12 → thuộc tháng 12).
+// Ngày ghi rơi vào trước 12/2026 thì bỏ qua (thầy yêu cầu giữ nguyên các tháng cũ, không chuyển bài vào các tháng đã qua).
 const REPORT_DATE_FROM = '2026-12';
 const isYmd = (v) => /^\d{4}-\d{2}-\d{2}$/.test(String(v || ''));
 function monthAnchor(hw) {
-  const created = hw.created_at || hw.due_date || null;
-  if (isYmd(hw.report_date) && hw.report_date.slice(0, 7) >= REPORT_DATE_FROM && (ymOf(created) || '') >= REPORT_DATE_FROM) {
-    return hw.report_date;
-  }
-  return created;
+  if (isYmd(hw.report_date) && hw.report_date.slice(0, 7) >= REPORT_DATE_FROM) return hw.report_date;
+  return hw.created_at || hw.due_date || null;
 }
 
 // Tháng 'YYYY-MM' theo GIỜ VIỆT NAM (UTC+7) của một mốc thời gian; null nếu không hợp lệ.
