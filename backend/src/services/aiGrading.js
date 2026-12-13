@@ -410,7 +410,7 @@ const GROUP_GRADE_SCHEMA = groupOf(GRADE_SCHEMA);
 const GROUP_REVIEW_SCHEMA = groupOf(REVIEW_SCHEMA);
 
 // Chỉ gửi các trang đáp án cần chấm (answerKeyPages) thay vì cả file PDF. ANSWER_KEY_TRIM=on/off ghi đè mặc định.
-const ANSWER_KEY_TRIM_DEFAULT = false;
+const ANSWER_KEY_TRIM_DEFAULT = true; // đã thử trên đề thật 13/12/2026 (vd đề 20 trang → gửi 2 trang lời giải tự luận)
 const answerKeyTrimOn = () => (process.env.ANSWER_KEY_TRIM ? process.env.ANSWER_KEY_TRIM === 'on' : ANSWER_KEY_TRIM_DEFAULT);
 
 // Phạm vi AI cần chấm (scope do hàng đợi truyền vào) + các khối prompt phụ thuộc phạm vi. Bài cũ (không cfg) → chấm
@@ -554,7 +554,8 @@ CÁCH ĐỌC ẢNH: ảnh có thể nằm ngang/lộn ngược — tự xoay khi
 ${hasAnswerFile ? '\nTài liệu đính kèm ngay sau đây là FILE ĐÁP ÁN / HƯỚNG DẪN CHẤM chính thức (lấy đáp án và biểu điểm từng ý ở đây).' : ''}`;
 
   let keyParts = null;
-  if (hasAnswerFile && answerKeyTrimOn()) {
+  // Chỉ cắt khi có chấm TỰ LUẬN (đáp án khách quan đã nằm sẵn trong answerKeyBlock dạng chữ)
+  if (hasAnswerFile && gradeEssay && answerKeyTrimOn()) {
     keyParts = await require('./answerKeyPages').answerKeyParts(answerFilePath, { contextText: `${scopeBlock}${answerKeyBlock}${noteBlock}`, generateJson, models: liteModels() });
     if (keyParts && keyParts.meta) {
       console.log(`[AI grading] đáp án: gửi trang ${keyParts.meta.pages.join(',')} / ${keyParts.meta.total} trang`);
