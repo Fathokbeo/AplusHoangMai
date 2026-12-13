@@ -109,6 +109,7 @@ router.get('/all-assistants', (req, res) => {
 // ── Tổng quan "thông minh" cho giáo viên: bài đến hạn HÔM NAY (đã hết hạn trong ngày + sắp hết hạn), số bài AI
 // đang chấm, hạn nộp từ ngày mai trở đi kèm tỉ lệ đã nộp, danh sách lớp kèm số liệu. Admin thấy toàn bộ lớp.
 // ?from=&to= (ISO): đầu & cuối "hôm nay" theo giờ máy người dùng; không gửi → theo giờ máy chủ.
+// ?week_from=&week_to= (ISO): đầu thứ Hai & cuối Chủ nhật tuần này (giờ máy người dùng) → mục "Trong tuần".
 router.get('/overview', (req, res) => {
   const db = getDb();
   const now = new Date().toISOString();
@@ -146,6 +147,14 @@ router.get('/overview', (req, res) => {
     WHERE cl.active=1 AND h.due_date IS NOT NULL AND h.due_date>?${own}
     ORDER BY h.due_date LIMIT 8
   `).all(dayTo, ...p);
+  // Trong tuần: hạn nộp trong tuần này (thứ Hai → Chủ nhật), TRỪ hôm nay (đã có ở mục "Hôm nay")
+  const weekFrom = iso(req.query.week_from);
+  const weekTo = iso(req.query.week_to);
+  const week = weekFrom && weekTo ? db.prepare(`
+    SELECT ${hwCols} FROM homework h JOIN classes cl ON h.class_id=cl.id
+    WHERE cl.active=1 AND h.due_date IS NOT NULL AND h.due_date>=? AND h.due_date<=? AND (h.due_date<? OR h.due_date>?)${own}
+    ORDER BY h.due_date
+  `).all(weekFrom, weekTo, dayFrom, dayTo, ...p) : [];
   // Lớp học: sĩ số, số bài tập, bài chờ chấm tay, hạn nộp gần nhất, điểm TB cả lớp tháng này (thang 10)
   const classes = db.prepare(`
     SELECT cl.id, cl.title, co.title course_title,
@@ -163,7 +172,7 @@ router.get('/overview', (req, res) => {
     const avgs = [...classAverages(db, c.id).values()].map((v) => v.avg).filter((v) => v !== null);
     return { ...c, class_avg: avgs.length ? Math.round((avgs.reduce((a, b) => a + b, 0) / avgs.length) * 10) / 10 : null };
   });
-  res.json({ today, to_grade: toGrade, ai_pending: aiPending, upcoming, classes, day: { from: dayFrom, to: dayTo } });
+  res.json({ today, week, to_grade: toGrade, ai_pending: aiPending, upcoming, classes, day: { from: dayFrom, to: dayTo } });
 });
 
 // ── Courses (teacher can create & manage own courses) ──────────────────

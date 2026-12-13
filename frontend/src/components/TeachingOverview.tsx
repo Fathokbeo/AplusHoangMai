@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
-import { ChevronRight, Bot, CalendarCheck, CalendarClock, School } from 'lucide-react';
+import { ChevronRight, ChevronDown, Bot, CalendarCheck, CalendarClock, CalendarDays, School } from 'lucide-react';
 import api from '../lib/api';
 import { formatDeadlineRemaining } from '../lib/homeworkParts';
 import { SectionHeader, urgencyColor, EmptyState, SubmitProgress } from './overviewUi';
@@ -13,12 +13,18 @@ export default function TeachingOverview({ onLoad, replaceDeadlines }: { onLoad?
   const isMobile = useIsMobile();
   const [ov, setOv] = useState<any>(null);
   const [now, setNow] = useState(() => Date.now());
+  // Mục "Trong tuần" thu gọn / mở ra — nhớ lựa chọn trên máy này
+  const [weekOpen, setWeekOpen] = useState(() => localStorage.getItem('ov_week_open') !== '0');
+  const toggleWeek = () => setWeekOpen((v) => { localStorage.setItem('ov_week_open', v ? '0' : '1'); return !v; });
 
   useEffect(() => {
     // "Hôm nay" theo giờ máy người dùng
     const from = new Date(); from.setHours(0, 0, 0, 0);
     const to = new Date(); to.setHours(23, 59, 59, 999);
-    api.get('/teacher/overview', { params: { from: from.toISOString(), to: to.toISOString() } })
+    // Tuần này: thứ Hai 00:00 → Chủ nhật 23:59 (giờ máy người dùng)
+    const wFrom = new Date(from); wFrom.setDate(wFrom.getDate() - ((wFrom.getDay() + 6) % 7));
+    const wTo = new Date(wFrom); wTo.setDate(wTo.getDate() + 6); wTo.setHours(23, 59, 59, 999);
+    api.get('/teacher/overview', { params: { from: from.toISOString(), to: to.toISOString(), week_from: wFrom.toISOString(), week_to: wTo.toISOString() } })
       .then((r) => { setOv(r.data); onLoad?.(r.data); })
       .catch(() => setOv({ today: [], upcoming: [], classes: [], ai_pending: 0 }));
     const t = setInterval(() => setNow(Date.now()), 30000); // đồng hồ đếm ngược hạn nộp
@@ -28,6 +34,9 @@ export default function TeachingOverview({ onLoad, replaceDeadlines }: { onLoad?
   if (!ov) return null;
 
   const today: any[] = ov.today || [];
+  const week: any[] = ov.week || [];
+  const weekday = (iso: string) => new Date(iso).toLocaleDateString('vi-VN', { weekday: 'short' });
+  const dm = (iso: string) => { const d = new Date(iso); return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`; };
   const upcoming: any[] = ov.upcoming || [];
   const classes: any[] = ov.classes || [];
   const hm = (iso: string) => new Date(iso).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' });
@@ -74,6 +83,46 @@ export default function TeachingOverview({ onLoad, replaceDeadlines }: { onLoad?
               })}
             </div>
           )}
+
+          {/* Trong tuần: các bài có hạn nộp trong tuần này (thứ Hai → Chủ nhật, trừ hôm nay) — bấm tiêu đề để thu gọn / mở */}
+          <div style={{ marginTop: 20 }}>
+            <SectionHeader
+              title={<button type="button" onClick={toggleWeek} aria-expanded={weekOpen}
+                style={{ all: 'unset', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                {weekOpen ? <ChevronDown size={18} /> : <ChevronRight size={18} />} Trong tuần
+              </button>}
+              count={week.length}
+              action={<button type="button" className="btn btn-ghost btn-sm" onClick={toggleWeek} style={{ fontSize: '0.8rem', color: '#999' }}>{weekOpen ? 'Thu gọn' : 'Mở ra'}</button>} />
+            {weekOpen && (week.length === 0 ? (
+              <EmptyState icon={<CalendarDays size={30} />} title="Tuần này không có bài nào khác đến hạn" text="Bài có hạn nộp từ thứ Hai đến Chủ nhật tuần này (trừ hôm nay) sẽ hiện ở đây." />
+            ) : (
+              <div className="list">
+                {week.map((h) => {
+                  const left = new Date(h.due_date).getTime() - now;
+                  const passed = left <= 0;
+                  return (
+                    <Link key={h.id} to={`/teacher/homework/${h.id}`} className="list-row">
+                      <span style={{ width: 52, flexShrink: 0, textAlign: 'center' }}>
+                        <span style={{ display: 'block', fontWeight: 700, fontSize: '0.95rem', color: passed ? '#999' : urgencyColor(left), textTransform: 'capitalize' }}>{weekday(h.due_date)}</span>
+                        <span style={{ display: 'block', fontSize: '0.7rem', color: '#999' }}>{dm(h.due_date)} · {hm(h.due_date)}</span>
+                      </span>
+                      <div className="list-row-main">
+                        <div className="list-row-title">{h.title}</div>
+                        <div className="list-row-sub">
+                          {h.class_title} · {passed
+                            ? <span style={{ color: '#999' }}>đã hết hạn</span>
+                            : <span style={{ color: urgencyColor(left), fontWeight: 600 }}>còn {formatDeadlineRemaining(left)}</span>}
+                        </div>
+                        <SubmitProgress submitted={h.submitted} total={h.total} muted={passed} />
+                      </div>
+                      {h.to_grade > 0 && <span className="badge badge-orange" style={{ whiteSpace: 'nowrap' }}>{h.to_grade} chờ GV chấm</span>}
+                      <ChevronRight size={18} color="#CCC" />
+                    </Link>
+                  );
+                })}
+              </div>
+            ))}
+          </div>
         </section>
 
         <section>
