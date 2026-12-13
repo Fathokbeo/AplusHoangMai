@@ -15,7 +15,7 @@ const SUB_DIR = path.join(__dirname, '../../uploads/submissions');
 
 // Các cột thuộc về "kết quả 1 lần nộp" (submitted_at không nằm trong đây: luôn giữ thời điểm nộp mới
 // nhất, vì luồng HSA dùng nó để biết lượt làm hiện tại đã nộp hay chưa).
-const ATTEMPT_COLS = ['score', 'feedback', 'grading_details', 'graded_pages', 'structured_answers', 'files', 'file_path', 'graded_at', 'graded_by_ai'];
+const ATTEMPT_COLS = ['score', 'raw_score', 'penalty_kind', 'feedback', 'grading_details', 'graded_pages', 'structured_answers', 'files', 'file_path', 'graded_at', 'graded_by_ai'];
 
 function filenamesOf(obj) {
   if (obj && obj.files) {

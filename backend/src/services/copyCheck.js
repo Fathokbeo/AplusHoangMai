@@ -273,10 +273,13 @@ function ensureTables(db) {
     CREATE TABLE IF NOT EXISTS copy_flags (
       id INTEGER PRIMARY KEY AUTOINCREMENT, homework_id INTEGER, sub_a INTEGER, sub_b INTEGER,
       student_a INTEGER, student_b INTEGER, score REAL, layer TEXT, certain INTEGER, reasons TEXT,
-      ai_verdict TEXT, ai_note TEXT, dismissed INTEGER DEFAULT 0, created_at TEXT, UNIQUE(sub_a, sub_b)
+      ai_verdict TEXT, ai_note TEXT, dismissed INTEGER DEFAULT 0, confirmed INTEGER DEFAULT 0, restore TEXT, created_at TEXT, UNIQUE(sub_a, sub_b)
     );
     CREATE INDEX IF NOT EXISTS idx_copy_flags_hw ON copy_flags(homework_id);
   `);
+  // Migration cho DB cũ chưa có cột confirmed / restore
+  try { db.exec('ALTER TABLE copy_flags ADD COLUMN confirmed INTEGER DEFAULT 0'); } catch { /* đã có */ }
+  try { db.exec('ALTER TABLE copy_flags ADD COLUMN restore TEXT'); } catch { /* đã có */ }
   ensured.add(db);
 }
 
@@ -327,7 +330,7 @@ function recordAndCompare(db, { submissionId, homeworkId, studentId, fingerprint
     if (!info || !Number(info.changes)) return;
     out.push({ id: Number(info.lastInsertRowid), sub_a: subA, sub_b: subB, score: r.score, layer: r.layer, certain: r.certain, reasons: r.reasons });
   });
-  const del = db.prepare('DELETE FROM copy_flags WHERE id=? AND dismissed=0');
+  const del = db.prepare('DELETE FROM copy_flags WHERE id=? AND dismissed=0 AND COALESCE(confirmed,0)=0');
   existing.forEach((f) => { if (!kept.has(f.id)) del.run(f.id); });
   return out;
 }
@@ -337,12 +340,137 @@ function flagsForHomework(db, homeworkId) {
   return db.prepare(`SELECT f.*, ua.full_name name_a, ub.full_name name_b FROM copy_flags f
     LEFT JOIN users ua ON ua.id=f.student_a LEFT JOIN users ub ON ub.id=f.student_b
     WHERE f.homework_id=? AND f.dismissed=0 ORDER BY f.score DESC, f.id ASC`).all(Number(homeworkId))
-    .map((f) => ({ ...f, reasons: parseReasons(f.reasons), certain: !!f.certain, ai_verdict: f.ai_verdict || null, dismissed: !!f.dismissed }));
+    .map((f) => ({ ...f, reasons: parseReasons(f.reasons), certain: !!f.certain, ai_verdict: f.ai_verdict || null, dismissed: !!f.dismissed, confirmed: !!f.confirmed }));
+}
+
+const COPY_FEEDBACK = 'Bài làm bị giáo viên xác định CHÉP BÀI (giống bài của bạn khác) → 0 điểm cả bài.';
+const COPY_DETAIL = {
+  question: 'Bài nộp',
+  status: 'wrong',
+  points: 0,
+  zero_all: 'copy',
+  comment: 'Bài bị giáo viên xác định CHÉP BÀI → 0 điểm cả bài.',
+};
+
+function parseDetails(raw) {
+  if (!raw) return [];
+  if (Array.isArray(raw)) return raw;
+  try { const a = JSON.parse(raw); return Array.isArray(a) ? a : []; } catch { return []; }
+}
+
+function parseRestore(raw) {
+  if (!raw) return {};
+  try { const o = JSON.parse(raw); return o && typeof o === 'object' ? o : {}; } catch { return {}; }
+}
+
+function hasCopyZero(details) {
+  return Array.isArray(details) && details.some((d) => d && d.zero_all === 'copy');
+}
+
+// Áp phạt 0 điểm do chép bài lên 1 bài nộp và lưu bản cũ (gồm submitted_at, penalty_kind) vào restoreMap.
+// Bài đã có dòng zero_all:'copy' thì bỏ qua (gọi 2 lần không phạt chồng). Bài chưa có (vd lần nộp mới) → phạt + ghi đè snapshot.
+function applyCopyPenaltyToSub(db, subId, restoreMap) {
+  const sub = db.prepare('SELECT id, score, raw_score, penalty_kind, feedback, grading_details, submitted_at FROM submissions WHERE id=?').get(Number(subId));
+  if (!sub) return false;
+  const details = parseDetails(sub.grading_details);
+  if (hasCopyZero(details)) return false;
+  restoreMap[String(sub.id)] = {
+    score: sub.score ?? null,
+    raw_score: sub.raw_score ?? null,
+    penalty_kind: sub.penalty_kind ?? null,
+    feedback: sub.feedback ?? null,
+    grading_details: sub.grading_details ?? null,
+    submitted_at: sub.submitted_at ?? null,
+  };
+  const rawScore = sub.raw_score != null ? sub.raw_score : (sub.score ?? null);
+  const newDetails = [{ ...COPY_DETAIL }, ...details.filter((d) => !(d && d.zero_all))];
+  db.prepare("UPDATE submissions SET score=0, raw_score=?, penalty_kind='copy', feedback=?, grading_details=? WHERE id=?")
+    .run(rawScore, COPY_FEEDBACK, JSON.stringify(newDetails), sub.id);
+  return true;
+}
+
+// Giáo viên XÁC NHẬN chép bài → cả 2 bài bị 0 điểm (giữ raw_score), lưu bản cũ vào restore để bỏ xác nhận trả lại.
+// Gọi lại trên cờ đã xác nhận (vd 1 em đã nộp lại và vẫn chép): bài nào chưa có dòng 'copy' sẽ bị phạt + ghi đè snapshot mới.
+function confirmFlag(db, flagId) {
+  ensureTables(db);
+  const flag = db.prepare('SELECT * FROM copy_flags WHERE id=?').get(Number(flagId));
+  if (!flag) return false;
+  const restoreMap = parseRestore(flag.restore);
+  applyCopyPenaltyToSub(db, flag.sub_a, restoreMap);
+  applyCopyPenaltyToSub(db, flag.sub_b, restoreMap);
+  db.prepare('UPDATE copy_flags SET confirmed=1, restore=? WHERE id=?')
+    .run(JSON.stringify(restoreMap), flag.id);
+  return true;
+}
+
+// Bỏ xác nhận chép bài → chỉ trả lại điểm/nhận xét/chi tiết cũ cho bài không còn cờ ĐÃ XÁC NHẬN khác,
+// còn đúng lần nộp đã xác nhận (submitted_at khớp) và đang có dòng zero_all:'copy'.
+function unconfirmFlag(db, flagId) {
+  ensureTables(db);
+  const flag = db.prepare('SELECT * FROM copy_flags WHERE id=?').get(Number(flagId));
+  if (!flag) return false;
+  const restoreMap = parseRestore(flag.restore);
+  db.prepare('UPDATE copy_flags SET confirmed=0, restore=NULL WHERE id=?').run(flag.id);
+  const hasOther = db.prepare('SELECT 1 FROM copy_flags WHERE confirmed=1 AND dismissed=0 AND id<>? AND (sub_a=? OR sub_b=?) LIMIT 1');
+  const getCur = db.prepare('SELECT submitted_at, grading_details FROM submissions WHERE id=?');
+  const upd = db.prepare('UPDATE submissions SET score=?, raw_score=?, penalty_kind=?, feedback=?, grading_details=? WHERE id=?');
+  [flag.sub_a, flag.sub_b].forEach((sid) => {
+    if (sid == null) return;
+    if (hasOther.get(flag.id, Number(sid), Number(sid))) return;
+    const snap = restoreMap[String(sid)];
+    if (!snap) return;
+    const cur = getCur.get(Number(sid));
+    if (!cur) return;
+    if ((cur.submitted_at ?? null) !== (snap.submitted_at ?? null)) return;
+    if (!hasCopyZero(parseDetails(cur.grading_details))) return;
+    upd.run(snap.score ?? null, snap.raw_score ?? null, snap.penalty_kind ?? null, snap.feedback ?? null, snap.grading_details ?? null, Number(sid));
+  });
+  return true;
 }
 
 function dismissFlag(db, flagId) {
   ensureTables(db);
+  const flag = db.prepare('SELECT id, confirmed FROM copy_flags WHERE id=?').get(Number(flagId));
+  if (flag && flag.confirmed) unconfirmFlag(db, flag.id);
   db.prepare('UPDATE copy_flags SET dismissed=1 WHERE id=?').run(Number(flagId));
+}
+
+// Sau khi chấm lại bài nộp (ghi điểm mới): chỉ áp phạt lại nếu submitted_at hiện tại KHỚP với submitted_at đã lưu
+// trong cờ ĐÃ XÁC NHẬN (giáo viên chấm lại đúng lần nộp bị phạt). Lần nộp mới (submitted_at khác) → không phạt.
+function applyConfirmedPenalties(db, submissionId) {
+  ensureTables(db);
+  const subId = Number(submissionId);
+  const flags = db.prepare('SELECT id, restore FROM copy_flags WHERE confirmed=1 AND dismissed=0 AND (sub_a=? OR sub_b=?)').all(subId, subId);
+  if (!flags.length) return false;
+  const sub = db.prepare('SELECT id, score, raw_score, penalty_kind, feedback, grading_details, submitted_at FROM submissions WHERE id=?').get(subId);
+  if (!sub) return false;
+  const details = parseDetails(sub.grading_details);
+  if (hasCopyZero(details)) return false;
+  const key = String(sub.id);
+  const matching = flags.filter((f) => {
+    const rm = parseRestore(f.restore);
+    return rm[key] && (rm[key].submitted_at ?? null) === (sub.submitted_at ?? null);
+  });
+  if (!matching.length) return false;
+  const snap = {
+    score: sub.score ?? null,
+    raw_score: sub.raw_score ?? null,
+    penalty_kind: sub.penalty_kind ?? null,
+    feedback: sub.feedback ?? null,
+    grading_details: sub.grading_details ?? null,
+    submitted_at: sub.submitted_at ?? null,
+  };
+  const updFlag = db.prepare('UPDATE copy_flags SET restore=? WHERE id=?');
+  matching.forEach((f) => {
+    const restoreMap = parseRestore(f.restore);
+    restoreMap[key] = snap;
+    updFlag.run(JSON.stringify(restoreMap), f.id);
+  });
+  const rawScore = sub.raw_score != null ? sub.raw_score : (sub.score ?? null);
+  const newDetails = [{ ...COPY_DETAIL }, ...details.filter((d) => !(d && d.zero_all))];
+  db.prepare("UPDATE submissions SET score=0, raw_score=?, penalty_kind='copy', feedback=?, grading_details=? WHERE id=?")
+    .run(rawScore, COPY_FEEDBACK, JSON.stringify(newDetails), sub.id);
+  return true;
 }
 
 const needsAiCheck = (flag) => !(flag && flag.certain);
@@ -463,5 +591,6 @@ function onGraded(db, { sub, submissionId, aiResult, details }) {
 module.exports = {
   THRESHOLDS, normalizeText, shingles, jaccard, hamming, dhashFromCanvas, dhashFromJpeg, fileSha256,
   buildFingerprint, compareFingerprints, ensureTables, recordAndCompare, flagsForHomework, dismissFlag,
+  confirmFlag, unconfirmFlag, applyConfirmedPenalties, COPY_FEEDBACK,
   needsAiCheck, COPY_REVIEW_MODELS, verifyFlagWithAi, onGraded,
 };

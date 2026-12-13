@@ -14,7 +14,8 @@ const { scheduleRubricGeneration, sanitizePartsConfig, sanitizeHsaConfig, saniti
 const { archiveBeforeResubmit, settleBest, parseBest, bestFilenames } = require('../services/bestAttempt');
 const { removeGradedFiles, gradedPagesForStudent } = require('../services/gradingPages');
 const { addLesson, listLessons, commonErrorHints } = require('../services/gradingLessons');
-const { flagsForHomework, dismissFlag, ensureTables: ensureCopyTables } = require('../services/copyCheck');
+const { flagsForHomework, dismissFlag, confirmFlag, unconfirmFlag, ensureTables: ensureCopyTables } = require('../services/copyCheck');
+const { studentView } = require('../services/penaltyView');
 
 router.use(authMiddleware);
 
@@ -37,7 +38,7 @@ function submissionFilenames(sub) {
 function withBestFallback(sub) {
   const best = sub.score === null || sub.score === undefined ? parseBest(sub.best_attempt) : null;
   if (!best) return sub;
-  return { ...sub, score: best.score, feedback: best.feedback, grading_details: best.grading_details, graded_pages: best.graded_pages ?? null, graded_at: best.graded_at, graded_by_ai: best.graded_by_ai, showing_best: true };
+  return { ...sub, score: best.score, raw_score: best.raw_score ?? null, penalty_kind: best.penalty_kind ?? null, feedback: best.feedback, grading_details: best.grading_details, graded_pages: best.graded_pages ?? null, graded_at: best.graded_at, graded_by_ai: best.graded_by_ai, showing_best: true };
 }
 
 // ── Create homework (teacher/admin) ────────────────────────────────────
@@ -251,7 +252,7 @@ router.get('/homework/:id', (req, res) => {
     const { grading_note, ...hwPublic } = hw; // ẩn ghi chú chấm của giáo viên
     // Nhận xét + chi tiết từng câu chỉ hiện cùng lúc với đáp án (theo "Thời gian xem đáp án").
     // Lần nộp mới đang chờ chấm mà đã có lần trước có điểm → hiện kết quả lần trước (điểm cao nhất)
-    const view = submission ? withBestFallback(submission) : null;
+    const view = submission ? studentView({ ...withBestFallback(submission), due_date: hw.due_date }, now) : null;
     const safeSubmission = view
       ? {
           ...view,
@@ -261,7 +262,7 @@ router.get('/homework/:id', (req, res) => {
           graded_pages: canSeeAnswer ? gradedPagesForStudent(view.graded_pages) : null,
         }
       : null;
-    if (safeSubmission) delete safeSubmission.best_attempt;
+    if (safeSubmission) { delete safeSubmission.best_attempt; delete safeSubmission.raw_score; delete safeSubmission.penalty_kind; delete safeSubmission.due_date; }
     // Giới hạn số lần nộp bài (nếu giáo viên có đặt): hết hạn hoặc hết lượt đều không cho nộp nữa.
     const attemptsUsed = submission?.submit_count || 0;
     const attemptsLeft = hw.max_attempts ? Math.max(0, hw.max_attempts - attemptsUsed) : null;
@@ -388,7 +389,7 @@ function acceptSubmission(db, { hw, studentId, uploaded, structuredJson, enforce
 
   let submissionId;
   if (existing) {
-    db.prepare('UPDATE submissions SET file_path=?,files=?,structured_answers=?,submitted_at=?,score=NULL,feedback=NULL,grading_details=NULL,graded_pages=NULL,graded_at=NULL,graded_by_ai=0,grading_status=?,grading_attempts=0,submit_count=?,best_attempt=?,best_score=?,submitted_by=? WHERE id=?')
+    db.prepare('UPDATE submissions SET file_path=?,files=?,structured_answers=?,submitted_at=?,score=NULL,raw_score=NULL,penalty_kind=NULL,feedback=NULL,grading_details=NULL,graded_pages=NULL,graded_at=NULL,graded_by_ai=0,grading_status=?,grading_attempts=0,submit_count=?,best_attempt=?,best_score=?,submitted_by=? WHERE id=?')
       .run(filenames[0] || null, filesJson, structuredJson, now, initialStatus, newSubmitCount, best.bestJson, best.bestScore, submittedBy, existing.id);
     submissionId = existing.id;
   } else {
@@ -568,6 +569,32 @@ router.post('/homework/:id/copy-flags/:flagId/dismiss', requireRole('teacher', '
   res.json({ ok: true });
 });
 
+// ── Giáo viên xác nhận chép bài → 0 điểm cả 2 bài, học sinh thấy ngay (còn hạn vẫn nộp lại được) ──
+router.post('/homework/:id/copy-flags/:flagId/confirm', requireRole('teacher', 'admin'), (req, res) => {
+  const db = getDb();
+  const hw = db.prepare('SELECT h.id,c.teacher_id FROM homework h JOIN classes c ON h.class_id=c.id WHERE h.id=?').get(req.params.id);
+  if (!hw) return res.status(404).json({ message: 'Không tìm thấy' });
+  if (req.user.role === 'teacher' && hw.teacher_id !== req.user.id) return res.status(403).json({ message: 'Forbidden' });
+  ensureCopyTables(db);
+  const flag = db.prepare('SELECT id FROM copy_flags WHERE id=? AND homework_id=?').get(Number(req.params.flagId), hw.id);
+  if (!flag) return res.status(404).json({ message: 'Không tìm thấy cờ nghi chép' });
+  confirmFlag(db, flag.id);
+  res.json({ ok: true });
+});
+
+// ── Bỏ xác nhận chép bài → trả lại điểm cũ ──
+router.post('/homework/:id/copy-flags/:flagId/unconfirm', requireRole('teacher', 'admin'), (req, res) => {
+  const db = getDb();
+  const hw = db.prepare('SELECT h.id,c.teacher_id FROM homework h JOIN classes c ON h.class_id=c.id WHERE h.id=?').get(req.params.id);
+  if (!hw) return res.status(404).json({ message: 'Không tìm thấy' });
+  if (req.user.role === 'teacher' && hw.teacher_id !== req.user.id) return res.status(403).json({ message: 'Forbidden' });
+  ensureCopyTables(db);
+  const flag = db.prepare('SELECT id FROM copy_flags WHERE id=? AND homework_id=?').get(Number(req.params.flagId), hw.id);
+  if (!flag) return res.status(404).json({ message: 'Không tìm thấy cờ nghi chép' });
+  unconfirmFlag(db, flag.id);
+  res.json({ ok: true });
+});
+
 // ── Grade submission (teacher/admin) ──────────────────────────────────
 router.put('/submissions/:id/grade', requireRole('teacher', 'admin'), (req, res) => {
   const { score, feedback, lesson, lesson_scope } = req.body;
@@ -582,7 +609,7 @@ router.put('/submissions/:id/grade', requireRole('teacher', 'admin'), (req, res)
       context: `AI chấm ${before.score ?? '?'} → giáo viên sửa ${score}`,
     });
   }
-  db.prepare('UPDATE submissions SET score=?,feedback=?,graded_at=?,graded_by_ai=0 WHERE id=?')
+  db.prepare('UPDATE submissions SET score=?,raw_score=NULL,penalty_kind=NULL,feedback=?,graded_at=?,graded_by_ai=0 WHERE id=?')
     .run(score, feedback, new Date().toISOString(), req.params.id);
   // Học sinh nộp nhiều lần → giữ lần có điểm cao nhất
   const kept = settleBest(db, req.params.id);

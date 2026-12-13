@@ -26,6 +26,14 @@ function notHandwrittenZero(s: any): string | null {
   } catch { return null; }
 }
 
+function hasCopyZero(s: any): boolean {
+  if (!s?.grading_details) return false;
+  try {
+    const arr = typeof s.grading_details === 'string' ? JSON.parse(s.grading_details) : s.grading_details;
+    return Array.isArray(arr) && arr.some((x: any) => x && x.zero_all === 'copy');
+  } catch { return false; }
+}
+
 // Danh sách URL file của một bài nộp (hỗ trợ cũ: 1 file, mới: nhiều file dạng JSON)
 function submissionFileUrls(s: any): string[] {
   let names: string[] = [];
@@ -245,8 +253,8 @@ export default function HomeworkDetail() {
   const graded = hw.submissions?.filter((s: any) => s.score !== null).length || 0;
   // ── Bài cần thầy cô chú ý: không tự viết tay (0đ) / nghi không tự viết tay / nghi chép bài ──
   const copyFlags: CopyFlag[] = hw.copy_flags || [];
-  const activeFlags = copyFlags.filter((f) => f.ai_verdict !== 'no');
-  const aiClearedFlags = copyFlags.filter((f) => f.ai_verdict === 'no');
+  const activeFlags = copyFlags.filter((f) => f.confirmed || f.ai_verdict !== 'no');
+  const aiClearedFlags = copyFlags.filter((f) => !f.confirmed && f.ai_verdict === 'no');
   const rosterBySub = new Map<number, any>(roster.filter((s: any) => s.submission_id).map((s: any) => [s.submission_id, s]));
   const attention = new Map<number, { zero: string | null; suspect: boolean; copies: CopyFlag[] }>();
   roster.forEach((s: any) => {
@@ -267,6 +275,23 @@ export default function HomeworkDetail() {
       setCompare(null);
       fetchHw();
     } catch (err: any) { toast.error(err.response?.data?.message || 'Không bỏ cờ được'); }
+  };
+  const confirmCopyFlag = async (f: CopyFlag) => {
+    if (!window.confirm('Xác nhận 2 em chép bài? Cả 2 bài sẽ bị 0 điểm và học sinh thấy ngay; còn hạn thì các em vẫn nộp lại được.')) return;
+    try {
+      await api.post(`/homework/${id}/copy-flags/${f.id}/confirm`);
+      toast.success('Đã xác nhận chép bài (0 điểm cả 2 bài)');
+      setCompare(null);
+      fetchHw();
+    } catch (err: any) { toast.error(err.response?.data?.message || 'Không xác nhận được'); }
+  };
+  const unconfirmCopyFlag = async (f: CopyFlag) => {
+    try {
+      await api.post(`/homework/${id}/copy-flags/${f.id}/unconfirm`);
+      toast.success('Đã bỏ xác nhận chép bài và khôi phục điểm');
+      setCompare(null);
+      fetchHw();
+    } catch (err: any) { toast.error(err.response?.data?.message || 'Không bỏ xác nhận được'); }
   };
   // Hết bài cần chú ý mà vẫn đang chọn tab "Cần chú ý" → hiện tất cả
   const effFilter = filter === 'attention' && attentionCount === 0 ? 'all' : filter;
@@ -439,6 +464,25 @@ export default function HomeworkDetail() {
                     <button className="btn btn-secondary btn-sm" style={{ whiteSpace: 'nowrap' }} onClick={() => setCompare(f)}>
                       <Columns2 size={13} /> So sánh 2 bài
                     </button>
+                    {f.confirmed ? (
+                      <>
+                        <span style={{ background: '#C62828', color: 'white', fontWeight: 700, fontSize: '0.72rem', padding: '3px 9px', borderRadius: 99, whiteSpace: 'nowrap' }}>
+                          ĐÃ XÁC NHẬN CHÉP · 0đ
+                        </span>
+                        {(!hasCopyZero(rosterBySub.get(f.sub_a)) || !hasCopyZero(rosterBySub.get(f.sub_b))) && (
+                          <button className="btn btn-sm" style={{ background: '#C62828', color: 'white', border: 'none', fontWeight: 700, whiteSpace: 'nowrap' }} onClick={() => confirmCopyFlag(f)}>
+                            Xác nhận lại
+                          </button>
+                        )}
+                        <button className="btn btn-ghost btn-sm" style={{ whiteSpace: 'nowrap' }} onClick={() => unconfirmCopyFlag(f)}>
+                          Bỏ xác nhận
+                        </button>
+                      </>
+                    ) : (
+                      <button className="btn btn-sm" style={{ background: '#C62828', color: 'white', border: 'none', fontWeight: 700, whiteSpace: 'nowrap' }} onClick={() => confirmCopyFlag(f)}>
+                        Xác nhận chép bài
+                      </button>
+                    )}
                     <button className="btn btn-ghost btn-sm" style={{ whiteSpace: 'nowrap' }} onClick={() => dismissCopyFlag(f)}>
                       <ShieldOff size={13} /> Không phải chép
                     </button>
@@ -482,7 +526,7 @@ export default function HomeworkDetail() {
                       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3, marginTop: 4 }}>
                         {att.zero && (
                           <span title={att.zero} style={{ background: '#C62828', color: 'white', fontWeight: 700, fontSize: '0.7rem', padding: '2px 8px', borderRadius: 99, whiteSpace: 'nowrap' }}>
-                            Không tự viết tay · 0đ
+                            Không tự viết tay · 0đ{!hw.is_overdue && <span style={{ fontWeight: 400, opacity: 0.9, marginLeft: 4 }}>(HS thấy sau hạn nộp)</span>}
                           </span>
                         )}
                         {att.suspect && (
@@ -493,6 +537,22 @@ export default function HomeworkDetail() {
                         )}
                         {att.copies.map((f) => {
                           const other = f.sub_a === s.submission_id ? subName(f.sub_b, f.name_b) : subName(f.sub_a, f.name_a);
+                          if (f.confirmed) {
+                            if (hasCopyZero(s)) {
+                              return (
+                                <button key={f.id} type="button" onClick={() => setCompare(f)} title={`Đã xác nhận chép bài cùng ${other}\n→ Bấm để so sánh 2 bài`}
+                                  style={{ background: '#C62828', color: 'white', border: 'none', fontWeight: 700, fontSize: '0.7rem', padding: '2px 8px', borderRadius: 99, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                                  Chép bài · 0đ
+                                </button>
+                              );
+                            }
+                            return (
+                              <button key={f.id} type="button" onClick={() => setCompare(f)} title={`Từng xác nhận chép cùng ${other}, học sinh đã nộp lại bài mới\n→ Bấm để so sánh 2 bài`}
+                                style={{ background: 'white', color: '#C62828', border: '1.5px solid #C62828', fontWeight: 700, fontSize: '0.7rem', padding: '1px 8px', borderRadius: 99, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                                Đã nộp lại (cờ chép cũ: {other})
+                              </button>
+                            );
+                          }
                           return (
                             <button key={f.id} type="button" onClick={() => setCompare(f)} title={(f.reasons || []).join('\n') + '\n→ Bấm để so sánh 2 bài'}
                               style={{ background: 'white', color: '#C62828', border: '1.5px solid #C62828', fontWeight: 700, fontSize: '0.7rem', padding: '1px 8px', borderRadius: 99, cursor: 'pointer', whiteSpace: 'nowrap' }}>
@@ -684,6 +744,8 @@ export default function HomeworkDetail() {
           subB={rosterBySub.get(compare.sub_b)}
           onClose={() => setCompare(null)}
           onDismiss={() => dismissCopyFlag(compare)}
+          onConfirm={() => confirmCopyFlag(compare)}
+          onUnconfirm={() => unconfirmCopyFlag(compare)}
         />
       )}
 

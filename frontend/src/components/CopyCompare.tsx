@@ -16,6 +16,7 @@ export type CopyFlag = {
   reasons: string[];
   ai_verdict: 'yes' | 'no' | 'unsure' | 'error' | null;
   ai_note?: string | null;
+  confirmed?: boolean;
 };
 
 export const AI_VERDICT_LABEL: Record<string, string> = {
@@ -32,10 +33,18 @@ function submissionFileUrls(s: any): string[] {
   return names.map((n: string) => `/uploads/submissions/${n}`);
 }
 const isPdf = (url: string) => url.split('?')[0].toLowerCase().endsWith('.pdf');
+function hasCopyZero(s: any): boolean {
+  if (!s?.grading_details) return false;
+  try {
+    const arr = typeof s.grading_details === 'string' ? JSON.parse(s.grading_details) : s.grading_details;
+    return Array.isArray(arr) && arr.some((x: any) => x && x.zero_all === 'copy');
+  } catch { return false; }
+}
 
 // So sánh 2 bài nghi chép nhau: 2 cột (màn hình hẹp xếp dọc), mỗi cột toàn bộ ảnh bài gốc xếp dọc, cuộn được.
-export default function CopyCompare({ flag, subA, subB, onClose, onDismiss }: {
+export default function CopyCompare({ flag, subA, subB, onClose, onDismiss, onConfirm, onUnconfirm }: {
   flag: CopyFlag; subA: any; subB: any; onClose: () => void; onDismiss: () => void | Promise<void>;
+  onConfirm?: () => void | Promise<void>; onUnconfirm?: () => void | Promise<void>;
 }) {
   const [wide, setWide] = useState(typeof window !== 'undefined' ? window.innerWidth >= 900 : true);
   useEffect(() => {
@@ -76,7 +85,30 @@ export default function CopyCompare({ flag, subA, subB, onClose, onDismiss }: {
             <AlertTriangle size={16} /> So sánh bài: {nameA} ↔ {nameB}
             <span style={{ fontWeight: 400, color: '#888' }}>· giống {pct}%</span>
           </span>
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
+            {flag.confirmed ? (
+              <>
+                <span style={{ background: '#C62828', color: 'white', fontWeight: 700, fontSize: '0.72rem', padding: '3px 9px', borderRadius: 99, whiteSpace: 'nowrap' }}>
+                  ĐÃ XÁC NHẬN CHÉP · 0đ
+                </span>
+                {onConfirm && (!hasCopyZero(subA) || !hasCopyZero(subB)) && (
+                  <button className="btn btn-sm" style={{ background: '#C62828', color: 'white', border: 'none', fontWeight: 700, whiteSpace: 'nowrap' }}
+                    onClick={() => onConfirm()} title="Có em đã nộp lại bài mới — bấm để xác nhận phạt lại">
+                    Xác nhận lại
+                  </button>
+                )}
+                {onUnconfirm && (
+                  <button className="btn btn-ghost btn-sm" onClick={() => onUnconfirm()} title="Bỏ xác nhận chép bài và khôi phục điểm cũ">
+                    Bỏ xác nhận
+                  </button>
+                )}
+              </>
+            ) : onConfirm && (
+              <button className="btn btn-sm" style={{ background: '#C62828', color: 'white', border: 'none', fontWeight: 700, whiteSpace: 'nowrap' }}
+                onClick={() => onConfirm()} title="Xác nhận 2 em chép bài (0 điểm cả 2 bài, HS thấy ngay)">
+                Xác nhận chép bài
+              </button>
+            )}
             <button className="btn btn-ghost btn-sm" onClick={() => onDismiss()} title="Bỏ cờ nghi chép cho cặp này (chấm lại cũng không hiện lại)">
               <ShieldOff size={13} /> Không phải chép
             </button>

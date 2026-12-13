@@ -9,6 +9,8 @@
 //   - avg (TẠM, hiện trên web + mọi bảng xếp hạng): học sinh CHƯA có điểm KT thì tạm chưa tính phần KT.
 //   - avg_final (CHÍNH THỨC, dùng khi xuất file PDF tổng kết tháng): luôn tính KT, thiếu điểm KT = 0.
 
+const { studentScoreSql } = require('./penaltyView');
+
 const round1 = (n) => Math.round(n * 10) / 10;
 const round2 = (n) => Math.round(n * 100) / 100;
 
@@ -62,8 +64,8 @@ function classMonths(db, classId) {
 
 // Tổng kết tháng của 1 lớp: các buổi (BTVN tạo trong tháng) + điểm BTVN / 10 phút từng buổi + điểm kiểm tra
 // cuối tháng + điểm TB + hạng. month 'YYYY-MM' (bỏ trống/không hợp lệ → tháng hiện tại).
-function classMonthlySummary(db, classId, month, nowIso) {
-  const now = nowIso || new Date().toISOString();
+function classMonthlySummary(db, classId, month, nowIso, opts = {}) {
+  const now = (opts && opts.now) || nowIso || new Date().toISOString();
   const currentYm = ymOf(now);
   const ym = isYm(month) ? String(month) : currentYm;
 
@@ -81,8 +83,15 @@ function classMonthlySummary(db, classId, month, nowIso) {
   const scoreOf = new Map();
   const quizOf = new Map();
   if (hwIds.length) {
-    db.prepare(`SELECT homework_id,student_id,COALESCE(score,best_score) score FROM submissions WHERE homework_id IN (${ph})`).all(...hwIds)
-      .forEach((r) => scoreOf.set(`${r.homework_id}-${r.student_id}`, r.score));
+    // Phía học sinh (studentView: true): bài bị phạt 0đ nhưng chưa hết hạn → vẫn tính theo điểm AI gốc (raw_score).
+    if (opts && opts.studentView) {
+      db.prepare(`SELECT s.homework_id,s.student_id,${studentScoreSql('s', 'h', '?')} score FROM submissions s JOIN homework h ON h.id=s.homework_id WHERE s.homework_id IN (${ph})`)
+        .all(now, ...hwIds)
+        .forEach((r) => scoreOf.set(`${r.homework_id}-${r.student_id}`, r.score));
+    } else {
+      db.prepare(`SELECT homework_id,student_id,COALESCE(score,best_score) score FROM submissions WHERE homework_id IN (${ph})`).all(...hwIds)
+        .forEach((r) => scoreOf.set(`${r.homework_id}-${r.student_id}`, r.score));
+    }
     db.prepare(`SELECT homework_id,student_id,quiz_score FROM homework_marks WHERE homework_id IN (${ph}) AND quiz_score IS NOT NULL`).all(...hwIds)
       .forEach((r) => quizOf.set(`${r.homework_id}-${r.student_id}`, r.quiz_score));
   }
@@ -137,16 +146,16 @@ function classMonthlySummary(db, classId, month, nowIso) {
 // Điểm TB (thang 10) + số điểm đã tính của TỪNG học sinh trong lớp (theo tổng kết tháng ở trên).
 // month ('YYYY-MM', tùy chọn): tính cho tháng đó; bỏ trống → tháng hiện tại.
 // Trả về Map: studentId -> { avg: number|null, counted, graded }
-function classAverages(db, classId, nowIso, month) {
-  const sum = classMonthlySummary(db, classId, month, nowIso);
+function classAverages(db, classId, nowIso, month, opts) {
+  const sum = classMonthlySummary(db, classId, month, nowIso, opts);
   return new Map(sum.students.map((r) => [r.id, { avg: r.avg, counted: r.counted, graded: r.graded }]));
 }
 
 // Gắn thứ hạng (rank) theo điểm TB giảm dần. Đồng điểm → đồng hạng (kiểu thi đấu: 1,2,2,4).
 // Học sinh chưa có điểm TB (avg=null) → rank=null. total = số học sinh đã được xếp hạng.
 // month ('YYYY-MM', tùy chọn): xếp hạng của tháng đó; bỏ trống → tháng hiện tại.
-function classRanking(db, classId, nowIso, month) {
-  const averages = classAverages(db, classId, nowIso, month);
+function classRanking(db, classId, nowIso, month, opts) {
+  const averages = classAverages(db, classId, nowIso, month, opts);
   const ranked = [...averages.entries()]
     .map(([student_id, v]) => ({ student_id, ...v }))
     .filter((e) => e.avg !== null)
@@ -168,17 +177,18 @@ function classRanking(db, classId, nowIso, month) {
 }
 
 // Điểm TB tháng hiện tại (thang 10) của 1 học sinh: trung bình điểm TB tháng ở các lớp đang học.
-function studentOverallAverage(db, studentId, nowIso) {
+function studentOverallAverage(db, studentId, nowIso, opts) {
   const classes = db.prepare('SELECT cs.class_id FROM class_students cs JOIN classes cl ON cs.class_id=cl.id WHERE cs.student_id=? AND cl.active=1').all(studentId);
-  const avgs = classes.map((c) => classAverages(db, c.class_id, nowIso).get(studentId)?.avg).filter((v) => v !== null && v !== undefined);
+  const avgs = classes.map((c) => classAverages(db, c.class_id, nowIso, undefined, opts).get(studentId)?.avg).filter((v) => v !== null && v !== undefined);
   return avgs.length ? round1(avgs.reduce((x, y) => x + y, 0) / avgs.length) : null;
 }
 
 // Bảng xếp hạng lớp theo THÁNG (dùng chung cho giáo viên & học sinh).
 // month: 'YYYY-MM' (không hợp lệ/bỏ trống → tháng hiện tại). Trả về { month, months, current_month, students }
 // — students: có hạng đứng trước (hạng tăng dần), chưa có hạng xếp sau.
-function classRankingReport(db, classId, month) {
-  const currentYm = ymOf(new Date().toISOString());
+function classRankingReport(db, classId, month, opts) {
+  const now = (opts && opts.now) || new Date().toISOString();
+  const currentYm = ymOf(now);
   const ym = /^\d{4}-\d{2}$/.test(String(month || '')) ? String(month) : currentYm;
 
   const students = db.prepare(`
@@ -186,7 +196,7 @@ function classRankingReport(db, classId, month) {
     JOIN users u ON cs.student_id=u.id WHERE cs.class_id=? AND u.active=1
   `).all(classId);
 
-  const rankMap = classRanking(db, classId, null, ym);
+  const rankMap = classRanking(db, classId, now, ym, opts);
   const rows = students.map((s) => {
     const r = rankMap.get(s.id) || {};
     return { ...s, avg: r.avg ?? null, counted: r.counted ?? 0, graded: r.graded ?? 0, rank: r.rank ?? null };

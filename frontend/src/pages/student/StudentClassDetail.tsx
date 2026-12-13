@@ -397,6 +397,12 @@ export default function StudentClassDetail() {
                     )}
                   </div>
                 </div>
+                {/* Khung đỏ báo lý do 0 điểm (chỉ hiện sau hạn nộp, do server gửi hw.penalty) */}
+                {hw.penalty && (
+                  <div style={{ marginTop: 8, padding: '6px 10px', background: '#FFEBEE', border: '1px solid #FFCDD2', borderRadius: 8, color: '#C62828', fontSize: '0.82rem', fontWeight: 600, lineHeight: 1.5 }}>
+                    0 điểm — {hw.penalty.note}
+                  </div>
+                )}
                 {/* Nhận xét + chi tiết sai câu nào: chỉ hiện sau khi mở đáp án (theo "Thời gian xem đáp án")
                     VÀ học sinh bấm nút "Chi tiết" — mặc định ẩn cho gọn */}
                 {hw.can_see_answer ? (

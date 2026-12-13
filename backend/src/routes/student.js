@@ -7,6 +7,7 @@ const { classRanking, classRankingReport, studentOverallAverage, prevYm, ymOf } 
 const { parseBest } = require('../services/bestAttempt');
 const { gradedPagesForStudent } = require('../services/gradingPages');
 const { nextGradingAt } = require('../services/gradingQueue');
+const { studentView, studentScoreSql } = require('../services/penaltyView');
 
 router.use(authMiddleware, requireRole('student'));
 
@@ -60,8 +61,9 @@ router.get('/my-classes', (req, res) => {
     WHERE cs.student_id=? AND cl.active=1 ORDER BY cl.created_at DESC
   `).all(req.user.id, req.user.id);
   // Điểm TB + xếp hạng của học sinh trong mỗi lớp (quá hạn chưa nộp = 0 điểm)
+  const now = new Date().toISOString();
   const withRank = classes.map((c) => {
-    const mine = classRanking(db, c.id).get(req.user.id) || {};
+    const mine = classRanking(db, c.id, now, undefined, { studentView: true, now }).get(req.user.id) || {};
     return { ...c, my_avg: mine.avg ?? null, my_rank: mine.rank ?? null, rank_total: mine.total ?? 0 };
   });
   res.json(withRank);
@@ -91,7 +93,7 @@ router.get('/my-classes/:id', (req, res) => {
   );
   const homework = db.prepare(`
     SELECT h.id,h.class_id,h.chapter_id,h.title,h.description,h.pdf_file,h.answer_file,h.solution_video_url,h.due_date,h.answer_visible_date,h.max_score,h.created_at,h.parts_config,h.max_attempts,h.exam_type,h.hsa_config,h.time_limit_minutes,
-           s.id submission_id,s.score,s.feedback,s.grading_details,s.graded_pages,s.submitted_at,s.graded_at,s.file_path submitted_file,s.files submitted_files,s.structured_answers,s.graded_by_ai,s.grading_status,s.submit_count,s.best_attempt
+           s.id submission_id,s.score,s.raw_score,s.penalty_kind,s.feedback,s.grading_details,s.graded_pages,s.submitted_at,s.graded_at,s.file_path submitted_file,s.files submitted_files,s.structured_answers,s.graded_by_ai,s.grading_status,s.submit_count,s.best_attempt
     FROM homework h LEFT JOIN submissions s ON h.id=s.homework_id AND s.student_id=?
     WHERE h.class_id=? ORDER BY h.hw_order,h.created_at
   `).all(req.user.id, req.params.id).map(hw => {
@@ -103,10 +105,14 @@ router.get('/my-classes/:id', (req, res) => {
     const attemptInProgress = attemptStartedAt && (!hw.submitted_at || attemptStartedAt > hw.submitted_at);
     // Nộp nhiều lần lấy điểm CAO NHẤT: lần mới đang chờ chấm → tạm hiện kết quả lần trước có điểm
     const best = hw.score === null ? parseBest(hw.best_attempt) : null;
-    if (best) Object.assign(hw, { score: best.score, feedback: best.feedback, grading_details: best.grading_details, graded_pages: best.graded_pages ?? null, graded_at: best.graded_at, graded_by_ai: best.graded_by_ai, showing_best: true });
+    if (best) Object.assign(hw, { score: best.score, raw_score: best.raw_score ?? null, penalty_kind: best.penalty_kind ?? null, feedback: best.feedback, grading_details: best.grading_details, graded_pages: best.graded_pages ?? null, graded_at: best.graded_at, graded_by_ai: best.graded_by_ai, showing_best: true });
     delete hw.best_attempt;
+    // Không tự viết tay: che 0đ trước hạn nộp; chép bài (GV xác nhận): báo thẳng ngay
+    const viewed = studentView(hw, now);
+    delete viewed.raw_score;
+    delete viewed.penalty_kind;
     return {
-      ...hw,
+      ...viewed,
       hsa_config: stripHsaAnswers(hw.hsa_config), // ẩn đáp án HSA, chỉ giữ kiểu câu (TN/TLN) + ghi chú
       parts_config: stripAnswers(hw.parts_config), // ẩn đáp án (key) khỏi học sinh
       can_submit: (!hw.due_date || now <= hw.due_date) && (attemptsLeft === null || attemptsLeft > 0),
@@ -115,10 +121,10 @@ router.get('/my-classes/:id', (req, res) => {
       answer_file: canSeeAnswer ? hw.answer_file : null,
       solution_video_url: canSeeAnswer ? hw.solution_video_url : null,
       // Nhận xét + chi tiết từng câu (sai câu nào) chỉ hiện cùng lúc với đáp án (theo "Thời gian xem đáp án").
-      feedback: canSeeAnswer ? hw.feedback : null,
-      grading_details: canSeeAnswer ? hw.grading_details : null,
+      feedback: canSeeAnswer ? viewed.feedback : null,
+      grading_details: canSeeAnswer ? viewed.grading_details : null,
       // Ảnh bài đã chấm (AI sửa) — chỉ danh sách ảnh, chỉ từ "Thời gian xem đáp án"
-      graded_pages: canSeeAnswer ? gradedPagesForStudent(hw.graded_pages) : null,
+      graded_pages: canSeeAnswer ? gradedPagesForStudent(viewed.graded_pages) : null,
       attempt_started_at: attemptInProgress ? attemptStartedAt : null,
       // Bài đang chờ đợt chấm gom → giờ chấm dự kiến
       next_grading_at: hw.grading_status === 'scheduled' ? new Date(nextGradingAt(hw.due_date, hw.id)).toISOString() : null,
@@ -131,7 +137,7 @@ router.get('/my-classes/:id', (req, res) => {
   `).all(req.params.id);
 
   // Điểm TB + xếp hạng của học sinh trong lớp này (quá hạn chưa nộp = 0 điểm)
-  const mine = classRanking(db, req.params.id).get(req.user.id) || {};
+  const mine = classRanking(db, req.params.id, now, undefined, { studentView: true, now }).get(req.user.id) || {};
   res.json({ ...cls, chapters, lessons, homework, assistants, my_avg: mine.avg ?? null, my_rank: mine.rank ?? null, rank_total: mine.total ?? 0 });
 });
 
@@ -144,7 +150,8 @@ router.get('/my-classes/:id/ranking', (req, res) => {
   const cls = db.prepare('SELECT id FROM classes WHERE id=? AND active=1').get(req.params.id);
   if (!cls) return res.status(404).json({ message: 'Không tìm thấy lớp' });
 
-  const report = classRankingReport(db, req.params.id, req.query.month);
+  const now = new Date().toISOString();
+  const report = classRankingReport(db, req.params.id, req.query.month, { studentView: true, now });
   report.students = report.students.map(({ username, ...s }) => ({ ...s, is_me: s.id === req.user.id }));
   res.json(report);
 });
@@ -182,8 +189,9 @@ router.get('/my-courses/:courseId', (req, res) => {
   `).all(req.user.id, req.user.id, req.params.courseId);
   if (classes.length === 0) return res.status(403).json({ message: 'Bạn không có lớp nào trong khóa học này' });
 
+  const now = new Date().toISOString();
   const withRank = classes.map((c) => {
-    const mine = classRanking(db, c.id).get(req.user.id) || {};
+    const mine = classRanking(db, c.id, now, undefined, { studentView: true, now }).get(req.user.id) || {};
     return { ...c, my_avg: mine.avg ?? null, my_rank: mine.rank ?? null, rank_total: mine.total ?? 0 };
   });
   res.json({ ...course, classes: withRank });
@@ -205,13 +213,13 @@ router.get('/overview', (req, res) => {
     LEFT JOIN courses co ON cl.course_id=co.id LEFT JOIN users u ON cl.teacher_id=u.id
     WHERE cs.student_id=? AND cl.active=1 ORDER BY cl.created_at DESC
   `).all(uid).map((c) => {
-    const report = classRankingReport(db, c.id, month);
+    const report = classRankingReport(db, c.id, month, { studentView: true, now });
     const ranked = report.students.filter((s) => s.rank !== null);
     const mine = report.students.find((s) => s.id === uid) || {};
     const board = ranked
       .filter((s, i) => i < BOARD_TOP || s.id === uid)
       .map((s) => ({ rank: s.rank, full_name: s.full_name, avg: s.avg, is_me: s.id === uid }));
-    const prev = classRanking(db, c.id, now, lastMonth).get(uid) || {};
+    const prev = classRanking(db, c.id, now, lastMonth, { studentView: true, now }).get(uid) || {};
     return {
       ...c,
       my_avg: mine.avg ?? null, my_rank: mine.rank ?? null, rank_total: ranked.length,
@@ -227,25 +235,26 @@ router.get('/overview', (req, res) => {
     WHERE cl.active=1 AND h.due_date IS NOT NULL AND h.due_date>=? AND s.id IS NULL
     ORDER BY h.due_date LIMIT 20
   `).all(uid, uid, now);
-  // Điểm hiệu lực = điểm cao nhất (lần mới đang chờ chấm thì lấy điểm lần trước)
+  // Điểm hiệu lực = điểm hiển thị phía học sinh (trước hạn nộp giữ raw_score nếu bị phạt)
   const recent = db.prepare(`
     SELECT h.id homework_id, h.title, h.max_score, cl.id class_id, cl.title class_title,
-           COALESCE(s.score, s.best_score) score, COALESCE(s.graded_at, s.submitted_at) at
+           ${studentScoreSql('s', 'h', '?')} score, COALESCE(s.graded_at, s.submitted_at) at
     FROM submissions s JOIN homework h ON s.homework_id=h.id JOIN classes cl ON h.class_id=cl.id
     WHERE s.student_id=? AND cl.active=1 AND COALESCE(s.score, s.best_score) IS NOT NULL
     ORDER BY at DESC LIMIT 5
-  `).all(uid);
+  `).all(now, uid);
   res.json({ month, last_month: lastMonth, classes, todo, recent });
 });
 
 // Student's profile/stats
 router.get('/stats', (req, res) => {
   const db = getDb();
+  const now = new Date().toISOString();
   const classCount = db.prepare('SELECT COUNT(*) c FROM class_students WHERE student_id=?').get(req.user.id).c;
   const submittedCount = db.prepare('SELECT COUNT(*) c FROM submissions WHERE student_id=?').get(req.user.id).c;
   const gradedCount = db.prepare('SELECT COUNT(*) c FROM submissions WHERE student_id=? AND COALESCE(score,best_score) IS NOT NULL').get(req.user.id).c;
   // Điểm TB (thang 10): bài đã quá hạn mà chưa nộp được tính 0 điểm.
-  const avgScore = studentOverallAverage(db, req.user.id);
+  const avgScore = studentOverallAverage(db, req.user.id, now, { studentView: true, now });
   res.json({ classCount, submittedCount, gradedCount, avgScore });
 });
 

@@ -478,6 +478,10 @@ function initSchema() {
   // JSON { pages: [{ name, page, file, filePage }], review: {...} } — ảnh nằm trong uploads/graded.
   addCol('submissions', 'graded_pages', 'TEXT');
   addCol('mock_attempts', 'graded_pages', 'TEXT');
+  // Điểm AI chấm TRƯỚC khi bị phạt 0 điểm (không tự viết tay / chép bài); NULL nếu không bị phạt
+  try { db.exec('ALTER TABLE submissions ADD COLUMN raw_score REAL'); } catch { /* đã có cột */ }
+  // Loại phạt 0 điểm: 'not_handwritten' | 'copy' | NULL
+  try { db.exec('ALTER TABLE submissions ADD COLUMN penalty_kind TEXT'); } catch { /* đã có cột */ }
   // Thi thử: các ô thông tin admin tự thêm (JSON [{ key, label, value }])
   addCol('mock_attempts', 'extra_info', 'TEXT');
   // Thi thử bằng tài khoản học sinh (đã đăng nhập): không phải điền thông tin, bài làm gắn với tài khoản.

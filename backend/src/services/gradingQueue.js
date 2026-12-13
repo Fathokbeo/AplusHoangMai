@@ -479,10 +479,14 @@ function finalize(kind, K, sub, submissionId, ctx, aiResult) {
   // nhận ra) → 0 điểm CẢ BÀI, kể cả phần
   // máy tự chấm. Dòng đầu chi tiết có zero_all để "sửa đáp án → tự tính lại điểm" không cộng lại điểm cho bài này.
   const zeroAll = aiResult && aiResult.zero_all;
+  let rawScore = null;
+  let penaltyKind = null;
   if (zeroAll) {
+    rawScore = total;
+    penaltyKind = zeroAll.reason || 'not_handwritten';
     total = 0;
     details = [{
-      question: 'Bài nộp', status: 'wrong', points: 0, zero_all: zeroAll.reason,
+      question: 'Bài nộp', status: 'wrong', points: 0, zero_all: zeroAll.reason, raw_score: rawScore,
       comment: `Không phải bài tự viết tay trình bày${zeroAll.note ? ` (${zeroAll.note})` : ''} → 0 điểm cả bài.`,
     }, ...details.map((d) => ({ ...d, points: d.points != null ? 0 : d.points, status: 'wrong' }))];
   }
@@ -507,13 +511,20 @@ function finalize(kind, K, sub, submissionId, ctx, aiResult) {
 
   deferredSince.delete(`${kind}:${submissionId}`);
   removeGradedFiles(sub.graded_pages); // ảnh chấm của lần chấm trước (chấm lại) không còn dùng
-  db.prepare(`UPDATE ${K.table} SET score=?,feedback=?,grading_details=?,graded_pages=?,graded_at=?,graded_by_ai=?,grading_status='done' WHERE id=?`)
-    .run(total, feedback, JSON.stringify(details), aiMarks ? JSON.stringify(aiMarks) : null, new Date().toISOString(), needAi ? 1 : 0, submissionId);
+  if (kind === 'hw') {
+    db.prepare(`UPDATE ${K.table} SET score=?,raw_score=?,penalty_kind=?,feedback=?,grading_details=?,graded_pages=?,graded_at=?,graded_by_ai=?,grading_status='done' WHERE id=?`)
+      .run(total, rawScore, penaltyKind, feedback, JSON.stringify(details), aiMarks ? JSON.stringify(aiMarks) : null, new Date().toISOString(), needAi ? 1 : 0, submissionId);
+  } else {
+    db.prepare(`UPDATE ${K.table} SET score=?,feedback=?,grading_details=?,graded_pages=?,graded_at=?,graded_by_ai=?,grading_status='done' WHERE id=?`)
+      .run(total, feedback, JSON.stringify(details), aiMarks ? JSON.stringify(aiMarks) : null, new Date().toISOString(), needAi ? 1 : 0, submissionId);
+  }
   // Phát hiện chép bài giữa các bạn cùng bài tập (lỗi không làm hỏng việc chấm). Bài 0 điểm vì không tự viết tay:
   // dùng chi tiết TRƯỚC khi đổi 0 điểm để biết câu nào em làm sai thật.
   if (kind === 'hw') {
     try {
-      require('./copyCheck').onGraded(db, { sub, submissionId, aiResult, details: zeroAll ? [...det.details, ...aiGradedDetails] : details });
+      const cc = require('./copyCheck');
+      cc.onGraded(db, { sub, submissionId, aiResult, details: zeroAll ? [...det.details, ...aiGradedDetails] : details });
+      cc.applyConfirmedPenalties(db, submissionId);
     } catch (e) { console.warn(`[grading-queue] kiểm tra chép bài #${submissionId} lỗi: ${e.message}`); }
   }
   if (K.settle) K.settle(db, submissionId); // nộp nhiều lần → giữ lần có điểm cao nhất
