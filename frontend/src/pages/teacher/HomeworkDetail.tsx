@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import api from '../../lib/api';
 import { smartBackClick } from '../../lib/smartBack';
@@ -11,7 +11,7 @@ import SubmitForStudentModal from '../../components/SubmitForStudentModal';
 import { toast } from '../../components/Toast';
 import { parsePartsConfig, hasObjectiveParts } from '../../lib/homeworkParts';
 import { summarizeEssayFeedback, homeworkHasEssay } from '../../lib/feedbackSummary';
-import { ChevronLeft, Users, CheckCircle, XCircle, Clock, Bot, Star, Eye, Download, Repeat, Camera, AlertTriangle } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Users, CheckCircle, XCircle, Clock, Bot, Star, Eye, Download, Repeat, Camera, AlertTriangle } from 'lucide-react';
 import { gradedPageUrls, gradedReview } from '../../lib/gradedPages';
 
 // Danh sách URL file của một bài nộp (hỗ trợ cũ: 1 file, mới: nhiều file dạng JSON)
@@ -37,6 +37,21 @@ export default function HomeworkDetail() {
   const [viewFiles, setViewFiles] = useState<string[] | null>(null);
   // Bài nộp đang mở ở chế độ "Xem bài chấm" (ảnh đã sửa + chi tiết từng câu + đối chiếu 2 lần AI chấm)
   const [viewGraded, setViewGraded] = useState<any>(null);
+  // Học sinh có BÀI GỐC đang mở (để mũi tên chuyển sang bài trước / sau); null khi đang xem đề / đáp án
+  const [viewFilesOf, setViewFilesOf] = useState<any>(null);
+  // Chuyển sang bài học sinh trước (-1) / sau (+1) khi đang xem bài — gán lại mỗi lần render (xem studentNav bên dưới)
+  const studentNav = useRef<((d: number) => void) | null>(null);
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!studentNav.current || e.altKey || e.ctrlKey || e.metaKey) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+      if (e.key === 'ArrowLeft') { e.preventDefault(); studentNav.current(-1); }
+      if (e.key === 'ArrowRight') { e.preventDefault(); studentNav.current(1); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, []);
   // Học sinh đang được giáo viên nộp hộ (mở hộp chụp ảnh / chọn file)
   const [submitFor, setSubmitFor] = useState<any>(null);
   // Thanh chọn: tất cả / đã nộp / chưa nộp (lọc danh sách) hoặc "Nhận xét" (khối nhận xét cả lớp)
@@ -216,6 +231,31 @@ export default function HomeworkDetail() {
   const graded = hw.submissions?.filter((s: any) => s.score !== null).length || 0;
   const visibleRoster = roster.filter((s: any) =>
     filter === 'all' ? true : filter === 'submitted' ? !!s.submission_id : !s.submission_id);
+  // Xem bài từng học sinh: nút ‹ Bài trước / Bài sau › (hoặc phím ← →) chuyển nhanh theo đúng thứ tự danh sách đang
+  // lọc, chỉ qua các em có bài để xem. Em đã chấm → mở ảnh bài chấm; chưa chấm → mở ảnh bài gốc.
+  const viewables = visibleRoster.filter((s: any) => s.submission_id && (gradedPageUrls(s.graded_pages).length > 0 || submissionFileUrls(s).length > 0));
+  const openStudent = (s: any) => {
+    if (gradedPageUrls(s.graded_pages).length > 0) { setViewFiles(null); setViewFilesOf(null); setViewGraded(s); }
+    else { setViewGraded(null); setViewFilesOf(s); setViewFiles(submissionFileUrls(s)); }
+  };
+  const curStudent = viewGraded || (viewFiles ? viewFilesOf : null);
+  const curIdx = curStudent ? viewables.findIndex((x: any) => x.student_id === curStudent.student_id) : -1;
+  studentNav.current = curIdx >= 0 && viewables.length > 1
+    ? (d: number) => { const next = viewables[curIdx + d]; if (next) openStudent(next); }
+    : null;
+  const navButtons = curIdx >= 0 && viewables.length > 1 && (
+    <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+      <button className="btn btn-ghost btn-sm" disabled={curIdx <= 0} onClick={() => studentNav.current?.(-1)}
+        title={curIdx > 0 ? `Bài trước: ${viewables[curIdx - 1].full_name} (phím ←)` : 'Đang ở bài đầu tiên'}>
+        <ChevronLeft size={16} /> Bài trước
+      </button>
+      <span style={{ fontSize: '0.8rem', color: '#888', whiteSpace: 'nowrap' }}>{curIdx + 1}/{viewables.length}</span>
+      <button className="btn btn-ghost btn-sm" disabled={curIdx >= viewables.length - 1} onClick={() => studentNav.current?.(1)}
+        title={curIdx < viewables.length - 1 ? `Bài sau: ${viewables[curIdx + 1].full_name} (phím →)` : 'Đang ở bài cuối cùng'}>
+        Bài sau <ChevronRight size={16} />
+      </button>
+    </div>
+  );
   // Bài có thể AI chấm: có file đáp án tự luận hoặc có phần objective (có key)
   const aiGradable = !!hw.answer_file || hasObjectiveParts(parsePartsConfig(hw.parts_config));
 
@@ -371,13 +411,13 @@ export default function HomeworkDetail() {
                   </td>
                   <td>
                     {graded.length > 0 ? (
-                      <button className="btn btn-ghost btn-sm" style={{ whiteSpace: 'nowrap', color: '#C62828' }} onClick={() => setViewGraded(s)}
+                      <button className="btn btn-ghost btn-sm" style={{ whiteSpace: 'nowrap', color: '#C62828' }} onClick={() => openStudent(s)}
                         title={review?.needs_teacher ? (review.note || 'Hai lần AI chấm lệch nhau nhiều — nên xem lại') : 'Ảnh bài làm đã chấm bút đỏ (đã xoay, sắp đúng thứ tự trang)'}>
                         <Eye size={13} /> Xem bài chấm
                         {review?.needs_teacher && <AlertTriangle size={13} color="#E65100" />}
                       </button>
                     ) : fileUrls.length > 0 ? (
-                      <button className="btn btn-ghost btn-sm" style={{ whiteSpace: 'nowrap' }} onClick={() => setViewFiles(fileUrls)}>
+                      <button className="btn btn-ghost btn-sm" style={{ whiteSpace: 'nowrap' }} onClick={() => openStudent(s)}>
                         <Eye size={13} /> Xem bài{fileUrls.length > 1 ? ` (${fileUrls.length})` : ''}
                       </button>
                     ) : submitted && s.structured_answers ? (
@@ -513,17 +553,29 @@ export default function HomeworkDetail() {
       </Modal>
 
       {/* File Viewer Modal */}
-      {viewFiles && <FileViewer files={viewFiles} onClose={() => setViewFiles(null)} />}
+      {viewFiles && (
+        <FileViewer
+          key={viewFilesOf ? `goc-${viewFilesOf.student_id}` : 'tai-lieu'}
+          files={viewFiles}
+          onClose={() => { setViewFiles(null); setViewFilesOf(null); }}
+          title={viewFilesOf ? `Bài làm: ${viewFilesOf.full_name}` : undefined}
+          headerExtra={viewFilesOf ? navButtons : undefined}
+        />
+      )}
 
       {/* Xem bài chấm: ảnh bài làm AI đã sửa (đúng thứ tự trang, ✓/✗ từng câu, gạch chỗ sai) */}
       {viewGraded && (
         <FileViewer
+          key={`cham-${viewGraded.student_id}`}
           files={gradedPageUrls(viewGraded.graded_pages)}
           onClose={() => setViewGraded(null)}
           title={`Bài chấm: ${viewGraded.full_name} — ${viewGraded.score ?? '?'}/${hw.max_score}`}
-          headerExtra={submissionFileUrls(viewGraded).length > 0 && (
-            <button className="btn btn-ghost btn-sm" onClick={() => { const f = submissionFileUrls(viewGraded); setViewGraded(null); setViewFiles(f); }}>Bài gốc</button>
-          )}
+          headerExtra={<>
+            {navButtons}
+            {submissionFileUrls(viewGraded).length > 0 && (
+              <button className="btn btn-ghost btn-sm" onClick={() => { const f = submissionFileUrls(viewGraded); setViewFilesOf(viewGraded); setViewGraded(null); setViewFiles(f); }}>Bài gốc</button>
+            )}
+          </>}
           aside={<GradedAside sub={viewGraded} />}
         />
       )}
