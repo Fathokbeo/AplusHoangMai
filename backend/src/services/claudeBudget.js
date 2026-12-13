@@ -11,7 +11,11 @@
 // - Chạm trần → Claude tạm nghỉ tới 0h hôm sau (aiGrading.claudeModels bỏ Claude khỏi danh sách; hàng chờ đợi Gemini).
 // - GIỮ CHỖ THEO NHÓM: lượt Claude ĐẦU TIÊN của một nhóm học sinh giữ trước (số em × chi phí ước tính mỗi bài) trong ngân
 //   sách còn lại của ngày. Không đủ → nhóm đó KHÔNG dùng Claude (chưa tốn đồng nào), bài chờ Gemini / ngày mai. Đã giữ chỗ
-//   → mọi lượt còn lại của nhóm (chấm lần 2, đối chiếu) chạy tiếp dù chạm trần → không có bài chấm dở bỏ phí tiền.
+//   → các lượt còn lại của nhóm (chấm lần 2, đối chiếu) được chạy nốt để không có bài chấm dở bỏ phí tiền.
+// - TRẦN CỨNG: tiền hôm nay chạm trần × (1 + CLAUDE_CAP_TOLERANCE, mặc định 10%) → MỌI lượt Claude dừng, kể cả nhóm
+//   đang chấm dở (bài đó chờ Gemini / ngày mai). Ngân sách còn ít (không đủ 2 nhóm như thế) → chỉ 1 nhóm Claude chấm
+//   một lúc, để các nhóm song song không cùng vượt ước tính. 13/12/2026: giữ chỗ $0.144/bài nhưng thực tế $0.23/bài,
+//   các nhóm đã giữ chỗ chấm tiếp nên tiêu $5.51 / trần $4.40 → thêm trần cứng.
 // - Chi phí mỗi bài: aiGrading cộng tiền các lượt Claude của từng em (chia đều theo số em trong lượt gọi) → ghi
 //   review.claude_usd của bài + cộng vào claude_spend (submissions, submission_usd) để ước tính trung bình mỗi bài.
 
@@ -22,10 +26,12 @@ const round4 = (n) => Math.round((Number(n) || 0) * 10000) / 10000;
 const { AsyncLocalStorage } = require('async_hooks');
 const ticketStore = new AsyncLocalStorage(); // vé giữ chỗ của nhóm đang chấm (đi theo mọi lời gọi async trong nhóm)
 const openTickets = new Set();
-// Chưa đủ dữ liệu → ước tính mặc định mỗi bài. Đo token thật của 400 bài (12/2026, ~3 trang/bài): mỗi lượt chấm ~11k
-// token vào + ~6k ra → Sonnet lần 1 ≈$0.08, Haiku lần 2 ≈$0.004, Opus phân xử (chỉ ý lệch) ≈$0.06 → ≈$0.14 gọi thường,
-// ≈$0.07 gửi lô. Lấy $0.12 (dư cho bài nhiều trang). Có ≥3 bài Claude chấm thật → dùng trung bình thật. Ghi đè CLAUDE_EST_PER_SUBMISSION_USD
-const DEFAULT_EST_USD = () => (Number(process.env.CLAUDE_EST_PER_SUBMISSION_USD) > 0 ? Number(process.env.CLAUDE_EST_PER_SUBMISSION_USD) : 0.12);
+// Chưa đủ dữ liệu → ước tính mặc định mỗi bài: Claude chấm thật 24 bài ngày 13/12/2026 trung bình $0.229/bài (ước tính
+// từ token Gemini trước đó chỉ $0.12 — thấp gần một nửa). Có ≥3 bài Claude chấm thật trong 14 ngày → dùng trung bình
+// thật. Ghi đè CLAUDE_EST_PER_SUBMISSION_USD
+const DEFAULT_EST_USD = () => (Number(process.env.CLAUDE_EST_PER_SUBMISSION_USD) > 0 ? Number(process.env.CLAUDE_EST_PER_SUBMISSION_USD) : 0.23);
+// Trần cứng = trần × (1 + tỉ lệ này): chạm là dừng mọi lượt Claude, kể cả nhóm đang chấm dở
+const CAP_TOLERANCE = () => (Number(process.env.CLAUDE_CAP_TOLERANCE) >= 0 && process.env.CLAUDE_CAP_TOLERANCE !== '' && process.env.CLAUDE_CAP_TOLERANCE != null ? Number(process.env.CLAUDE_CAP_TOLERANCE) : 0.1);
 const SAFETY = 1.2; // giữ dư 20% so với trung bình: bài nhiều trang tốn hơn bài trung bình
 
 let tableReady = false;
@@ -167,6 +173,8 @@ function today() {
   const remaining = cap == null ? null : Math.max(0, cap - usd - reserved);
   return {
     day, usd: round4(usd), calls, budget: cap, over: cap != null && usd >= cap, resetAt: nextVnMidnight(),
+    hard_cap: cap == null ? null : round4(cap * (1 + CAP_TOLERANCE())),
+    hard_stop: cap != null && usd >= cap * (1 + CAP_TOLERANCE()),
     est_per_submission: est,
     reserved: round4(reserved),
     reserved_students: [...openTickets].reduce((a, t) => a + t.students, 0),
@@ -190,9 +198,17 @@ async function withGroupTicket(students, fn) {
 function claimForCall() {
   const t = ticketStore.getStore();
   const cap = dailyCap();
-  if (t && t.reserved) return { ok: true }; // nhóm đã giữ chỗ → chấm cho xong
+  if (cap == null) { if (t && !t.reserved) { t.reserved = true; t.amount = 0; openTickets.add(t); } return { ok: true }; }
   const st = today();
-  if (cap == null) { if (t) { t.reserved = true; t.amount = 0; openTickets.add(t); } return { ok: true }; }
+  // Trần cứng: đã tiêu tới trần + 10% → dừng hẳn, kể cả nhóm đã giữ chỗ (bài chấm dở chờ Gemini / ngày mai)
+  if (st.hard_stop) {
+    return {
+      ok: false,
+      retryAt: st.resetAt,
+      reason: `đã tiêu $${st.usd.toFixed(2)} ≥ trần cứng $${st.hard_cap.toFixed(2)} (trần $${cap.toFixed(2)} + ${Math.round(CAP_TOLERANCE() * 100)}%) → dừng Claude tới 0h`,
+    };
+  }
+  if (t && t.reserved) return { ok: true }; // nhóm đã giữ chỗ → chấm nốt (trong trần cứng)
   const need = t ? t.students * st.est_per_submission : Math.min(st.est_per_submission, 0.1); // việc nhẹ ngoài nhóm: vài xu
   if (st.remaining < need) {
     return {
@@ -200,6 +216,16 @@ function claimForCall() {
       retryAt: st.resetAt,
       reason: `ngân sách Claude hôm nay còn ≈$${st.remaining.toFixed(2)} (đã tiêu $${st.usd.toFixed(2)}, đang giữ $${st.reserved.toFixed(2)}), `
         + `không đủ cho ${t ? `${t.students} bài × ≈$${st.est_per_submission.toFixed(2)}` : 'việc này'} → không gửi Claude, chờ Gemini / 0h`,
+    };
+  }
+  // Ngân sách còn ít (sau nhóm này không đủ cho thêm 1 nhóm cỡ đó) mà đang có nhóm khác chấm → chờ nhóm kia xong
+  // rồi mới nhận (tiền thật của nhóm kia có thể vượt ước tính) — hẹn lại sau 2 phút, không phải chờ tới 0h
+  const others = [...openTickets].filter((x) => x !== t && x.reserved).length;
+  if (t && others > 0 && st.remaining - need < need) {
+    return {
+      ok: false,
+      retryAt: Date.now() + 2 * 60_000,
+      reason: `ngân sách Claude hôm nay còn ≈$${st.remaining.toFixed(2)} — đang có ${others} nhóm Claude chấm, chờ xong rồi mới nhận thêm`,
     };
   }
   if (t) { t.reserved = true; t.amount = need; openTickets.add(t); }

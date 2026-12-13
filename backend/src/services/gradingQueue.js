@@ -191,6 +191,8 @@ function rescoreAfterKeyEdit(homeworkId, { oldPartsConfig, oldHsaConfig, oldMaxS
       db.transaction(() => {
         rows.forEach((s) => {
           if (active.has(`hw:${s.id}`)) { skipped++; return; }
+          // Bài bị 0 điểm cả bài vì không tự viết tay → giữ 0, không tính lại phần máy chấm
+          if (/"zero_all":/.test(s.grading_details || '')) { skipped++; return; }
           const r = rescoreForKeyChange({ oldCfg: oldPartsConfig, newCfg: hw.parts_config, structuredAnswers: s.structured_answers, score: s.score, gradingDetails: s.grading_details, maxScore });
           if (!r) { skipped++; return; }
           upd.run(r.score, JSON.stringify(r.details), s.id);
@@ -472,7 +474,18 @@ function finalize(kind, K, sub, submissionId, ctx, aiResult) {
   const rawEarned = round2(det.score + aiScore);
   let total = cfg ? scaleToTarget(rawEarned, rawMaxScore(cfg), sub.max_score) : rawEarned;
   if (sub.max_score != null) total = Math.max(0, Math.min(sub.max_score, total));
-  const details = [...det.details, ...aiDetails];
+  let details = [...det.details, ...aiDetails];
+  // Bài nộp không tự viết tay — ảnh chụp màn hình / lời giải in sẵn / ảnh chữ viết tay do AI tạo (cả 2 lần chấm AI đều
+  // nhận ra) → 0 điểm CẢ BÀI, kể cả phần
+  // máy tự chấm. Dòng đầu chi tiết có zero_all để "sửa đáp án → tự tính lại điểm" không cộng lại điểm cho bài này.
+  const zeroAll = aiResult && aiResult.zero_all;
+  if (zeroAll) {
+    total = 0;
+    details = [{
+      question: 'Bài nộp', status: 'wrong', points: 0, zero_all: zeroAll.reason,
+      comment: `Không phải bài tự viết tay trình bày${zeroAll.note ? ` (${zeroAll.note})` : ''} → 0 điểm cả bài.`,
+    }, ...details.map((d) => ({ ...d, points: d.points != null ? 0 : d.points, status: 'wrong' }))];
+  }
   // Nhận xét theo MẪU (KHÔNG dùng AI), mức theo điểm cả bài + chủ đề bài (overview soạn sẵn 1 lần).
   let rubric = null;
   try { rubric = sub.feedback_rubric ? JSON.parse(sub.feedback_rubric) : null; } catch { rubric = null; }
@@ -489,6 +502,8 @@ function finalize(kind, K, sub, submissionId, ctx, aiResult) {
     const detFeedback = objMaxPts > 0 ? composeAutoFeedback((det.score / objMaxPts) * 10, det.partStats, topic) : '';
     feedback = [detFeedback, aiFeedback].filter(Boolean).join(' ') || `Tổng điểm: ${total}/${sub.max_score}.`;
   }
+
+  if (zeroAll) feedback = zeroAll.feedback;
 
   deferredSince.delete(`${kind}:${submissionId}`);
   removeGradedFiles(sub.graded_pages); // ảnh chấm của lần chấm trước (chấm lại) không còn dùng

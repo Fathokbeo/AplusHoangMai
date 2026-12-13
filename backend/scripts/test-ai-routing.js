@@ -100,6 +100,33 @@ cc.generateClaude = async (model, parts, opts, key) => {
   //   chi phí mỗi bài → trung bình
   budget.recordSubmissions([0.5, 0.7, 0.6]);
   assert.ok(Math.abs(budget.estimatePerSubmission() - 0.72) < 1e-6, 'ước tính = TB 0.6 × 1.2');
+
+  // 5c) TRẦN CỨNG: nhóm đã giữ chỗ cũng dừng khi tiêu tới trần + 10%
+  const spentNow = budget.today().usd; // ≈3.01
+  process.env.CLAUDE_DAILY_BUDGET_USD = String(spentNow + 1.0); // còn 1.0 ≥ 0.72 → giữ chỗ được; trần cứng = trần × 1.1
+  claudeBehavior = () => ({ json: { ok: 'claude' }, model: 'claude-sonnet-5-5', usage: { costUsd: 1.5 } });
+  log.length = 0;
+  await assert.rejects(budget.withGroupTicket(1, async () => {
+    await gc.generateJson(sm, [{ text: 'đề' }], {}); // tiêu 1.5 → vượt trần cứng
+    await gc.generateJson(sm, [{ text: 'đề' }], {}); // bị chặn dù nhóm đã giữ chỗ
+  }), (e) => e.quota === true && /trần cứng/.test(e.message));
+  assert.strictEqual(log.length, 1, 'chỉ lượt đầu chạy, lượt sau bị trần cứng chặn');
+  assert.ok(budget.today().hard_stop);
+
+  // 5d) Ngân sách còn ít + đang có nhóm khác chấm → nhóm mới chờ (hẹn lại ~2 phút), không giữ chỗ chồng lên
+  process.env.CLAUDE_DAILY_BUDGET_USD = String(budget.today().usd + 1.8); // còn 1.8: nhóm A giữ 0.72, còn 1.08 < 2 × 0.72
+  let releaseA;
+  const holdA = new Promise((r) => { releaseA = r; });
+  claudeBehavior = async () => { await holdA; return { json: { ok: 'claude' }, model: 'claude-sonnet-5-5', usage: { costUsd: 0.01 } }; };
+  log.length = 0;
+  const groupA = budget.withGroupTicket(1, () => gc.generateJson(sm, [{ text: 'đề A' }], {}));
+  await new Promise((r) => setImmediate(r));
+  assert.strictEqual(budget.today().reserved_students, 1, 'nhóm A đã giữ chỗ');
+  await assert.rejects(budget.withGroupTicket(1, () => gc.generateJson(sm, [{ text: 'đề B' }], {})),
+    (e) => e.quota === true && /chờ xong/.test(e.message) && e.retryAt - Date.now() < 5 * 60_000);
+  releaseA();
+  await groupA;
+  assert.strictEqual(log.length, 1, 'chỉ nhóm A gọi Claude');
   delete process.env.CLAUDE_DAILY_BUDGET_USD;
 
   // 6) Batch Google không bao giờ nhận model/key Claude

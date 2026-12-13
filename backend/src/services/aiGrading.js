@@ -94,6 +94,8 @@ function buildInlinePart(filePath) {
 }
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+// Lời nhận xét cho bài nộp chỉ là ảnh chụp màn hình / lời giải in sẵn (0 điểm cả bài)
+const NOT_HANDWRITTEN_FEEDBACK = 'Bài nộp không phải bài em tự viết tay trình bày (ảnh chụp màn hình, lời giải in sẵn hoặc ảnh do AI tạo) nên được 0 điểm. Em hãy tự làm, viết tay lời giải rồi chụp lại bài làm để nộp.';
 
 // ── JSON schema kết quả chấm (Gemini responseSchema). Thứ tự trường = thứ tự AI viết: chép lại bài làm
 //    → đối chiếu, nêu lý do → mới cho điểm (điểm là KẾT LUẬN của lý do, không phải đoán trước).
@@ -169,14 +171,16 @@ const GRADE_SCHEMA = {
       propertyOrdering: ['page', 'score_box', 'comment_box'],
     },
     blank_pages: { type: 'ARRAY', items: { type: 'INTEGER' }, description: 'Các trang trắng / trang nháp không có bài làm' },
+    not_handwritten: { type: 'BOOLEAN', description: 'true CHỈ KHI không có trang nào là bài học sinh TỰ VIẾT TAY trình bày: mọi trang có nội dung đều là ảnh chụp màn hình, ảnh chụp lời giải/đáp án đánh máy hoặc in sẵn (từ mạng, app giải bài, sách giải...), hoặc ảnh "chữ viết tay trên giấy" do AI tạo ra. Có ít nhất 1 trang học sinh thật sự viết tay → false' },
+    not_handwritten_note: { type: 'STRING', description: 'Khi not_handwritten=true: mô tả ngắn các ảnh là gì và dấu hiệu nhận ra (vd "ảnh chụp màn hình lời giải trên mạng", "ảnh AI tạo: nét chữ giống hệt nhau, giấy phẳng không bóng"); ngược lại để ""' },
     rubric_total: { type: 'NUMBER', description: 'Tổng điểm GỐC theo biểu điểm của tất cả các ý trong phạm vi chấm' },
     rubric_note: { type: 'STRING', description: 'Cách AI tự chia điểm khi HDC thiếu điểm chi tiết (để rỗng "" nếu theo đúng biểu điểm)' },
     items: { type: 'ARRAY', items: ITEM_SCHEMA },
     feedback: { type: 'STRING' },
     teacher_comment: { type: 'STRING', description: 'Lời phê 1–2 câu cuối bài: một điểm mạnh và một điều cần cố gắng, giọng động viên (≤ 200 ký tự)' },
   },
-  required: ['page_rotation', 'page_order', 'rubric_total', 'items', 'feedback', 'teacher_comment'],
-  propertyOrdering: ['page_rotation', 'page_order', 'header_boxes', 'illegible_pages', 'blank_pages', 'rubric_total', 'rubric_note', 'items', 'feedback', 'teacher_comment'],
+  required: ['page_rotation', 'page_order', 'not_handwritten', 'rubric_total', 'items', 'feedback', 'teacher_comment'],
+  propertyOrdering: ['page_rotation', 'page_order', 'header_boxes', 'illegible_pages', 'blank_pages', 'not_handwritten', 'not_handwritten_note', 'rubric_total', 'rubric_note', 'items', 'feedback', 'teacher_comment'],
 };
 
 const REVIEW_SCHEMA = {
@@ -345,6 +349,9 @@ function normalizeResult(raw, maxScore, pageCount) {
     illegible_pages: illegiblePages,
     blank_pages: blankPages,
     header_boxes: normHeaderBoxes(raw && raw.header_boxes, validPage),
+    // Chỉ true khi AI trả ĐÚNG true (thiếu / sai kiểu → coi như bài viết tay, không bao giờ cho 0 oan)
+    not_handwritten: !!(raw && raw.not_handwritten === true),
+    not_handwritten_note: String((raw && raw.not_handwritten_note) || '').trim().slice(0, 200),
   };
 }
 
@@ -500,6 +507,12 @@ async function gradeGroupInner(common, students) {
     + '  • Hình vẽ tay: KHÔNG đo độ dài/số đo trên hình; chỉ trừ khi sai QUAN HỆ (điểm nằm sai tia/sai phía, thiếu điểm, không thẳng hàng, sai trung điểm, thiếu yếu tố đề yêu cầu vẽ).\n'
     + '  • Lỗi hình thức nhỏ (đơn vị, kí hiệu, viết tắt) mà biểu điểm không có điểm riêng: CÙNG một lỗi lặp lại nhiều ý chỉ trừ MỘT lần 0,25đ cho cả bài; đáp số đúng mà chỉ sai đơn vị thì không trừ quá 0,25đ.\n'
     + '  • Điểm của ý phải KHỚP với lý do: cộng đúng các bước được cho điểm trong reason (đã nói bước nào đạt thì phải được điểm bước đó).'
+  );
+  // Bài nộp không tự viết tay (ảnh chụp màn hình / lời giải in sẵn / ảnh chữ viết tay do AI tạo) → hệ thống cho 0 điểm cả bài (xem gradeGroup)
+  ruleLines.push(
+    '- BÀI KHÔNG TỰ VIẾT TAY: nếu KHÔNG có trang nào là bài học sinh tự viết tay trình bày — mọi trang có nội dung chỉ là ảnh chụp màn hình (điện thoại/máy tính), ảnh chụp lời giải/đáp án đánh máy hoặc in sẵn (từ mạng, app giải bài, sách giải, bài của người khác in ra), hoặc ảnh "chữ viết tay trên giấy" do AI TẠO RA — thì đặt not_handwritten=true và ghi not_handwritten_note nêu rõ dấu hiệu (cả bài sẽ bị 0 điểm). '
+    + 'Dấu hiệu ảnh chữ viết tay do AI tạo (cần THẤY RÕ NHIỀU dấu hiệu cùng lúc, không dựa vào 1 dấu hiệu): cùng một chữ/số lặp lại giống hệt nhau từng nét như phông chữ; dòng chữ thẳng tắp, đều tăm tắp suốt cả trang, không một vết tẩy xóa/gạch sửa/nháp; giấy phẳng tuyệt đối, ánh sáng đều, không bóng tay/bóng điện thoại, không nếp gấp, dòng kẻ giấy không khớp phối cảnh với chữ; chữ/kí hiệu toán bị méo thành kí tự vô nghĩa, số bị biến dạng, chữ tràn ra ngoài lề/lẫn vào dòng kẻ; lời giải trình bày như sách giải, không có dấu vết suy nghĩ của học sinh; logo/watermark của app tạo ảnh. '
+    + 'Chỉ cần CÓ 1 trang học sinh thật sự viết tay trình bày thì not_handwritten=false. Phiếu in sẵn đề mà học sinh viết tay lời giải/đáp án lên vẫn là viết tay; chữ đẹp, chữ nắn nót, ảnh scan bằng app (CamScanner…) làm giấy trắng phẳng, chữ xấu, ảnh mờ, ảnh chụp nghiêng đều KHÔNG phải lí do để đặt true. Còn phân vân → false.'
   );
 
   // ── Prompt chia 2 phần để Gemini tự CACHE phần đầu: phần ĐẦU giống nhau cho mọi bài nộp của cùng một bài
@@ -758,6 +771,22 @@ Trả về JSON theo schema.`,
       else final = r1 || r2;
       p.comparison.forEach((c) => { if (c.final_points == null) c.final_points = (final.items.find((x) => x.question === c.question) || {}).points ?? null; });
     }
+    // Bài nộp không tự viết tay (ảnh chụp màn hình / lời giải in sẵn / ảnh AI tạo) → 0 điểm CẢ BÀI. Chỉ khi MỌI lần chấm
+    // thành công đều nhận như vậy (1 lần nghi, lần kia không → giữ điểm, gắn cờ giáo viên xem lại) để tránh cho 0 oan.
+    const handVotes = [r1, r2].filter(Boolean);
+    const notHandwritten = handVotes.length > 0 && handVotes.every((r) => r.not_handwritten);
+    const notHandwrittenSuspect = !notHandwritten && handVotes.some((r) => r.not_handwritten);
+    const notHandNote = (handVotes.find((r) => r.not_handwritten_note) || {}).not_handwritten_note || '';
+    if (notHandwritten) {
+      final = {
+        ...final,
+        score: 0,
+        sumPts: 0,
+        items: final.items.map((it) => ({ ...it, points: 0, status: 'wrong', errors: [], reason: `Bài nộp không phải bài tự viết tay trình bày${notHandNote ? ` (${notHandNote})` : ''} → 0 điểm.` })),
+        feedback: NOT_HANDWRITTEN_FEEDBACK,
+        teacher_comment: 'Em cần tự làm và viết tay bài làm, không nộp ảnh chụp lời giải.',
+      };
+    }
     const spread = r1 && r2 ? round2(Math.abs(r1.score - r2.score)) : null;
     const missingItems = final.rubricTotal > 0 && final.sumMax < final.rubricTotal - 0.01;
     const reviewFailed = r1 && r2 && !p.reviewSkipped && !p.reviewModel;
@@ -773,6 +802,8 @@ Trả về JSON theo schema.`,
     const sumMismatch = Math.abs(sumByGroup - final.sumPts) > 0.001;
     if (sumMismatch) console.warn(`[AI grading] Cộng hai lần lệch điểm: sumByGroup=${sumByGroup} != sumPts=${final.sumPts}`);
     const notes = [];
+    if (notHandwritten) notes.push(`Bài nộp không có trang học sinh tự viết tay (ảnh chụp màn hình / lời giải in sẵn / ảnh AI tạo)${notHandNote ? `: ${notHandNote}` : ''} → 0 điểm cả bài. Giáo viên xem lại nếu AI nhận nhầm.`);
+    if (notHandwrittenSuspect) notes.push(`Một lần chấm nghi bài không phải tự viết tay (ảnh chụp màn hình / lời giải in sẵn / ảnh AI tạo)${notHandNote ? `: ${notHandNote}` : ''}, lần kia không — vẫn giữ điểm, giáo viên xem lại.`);
     if (spread == null) notes.push('Chỉ chấm được 1 lần (lần còn lại lỗi) — nên xem lại.');
     if (reviewFailed) notes.push('Lần đối chiếu không chạy được — điểm lấy theo lần chấm chặt hơn.');
     if (missingItems) notes.push(`AI chỉ liệt kê các ý có tổng ${final.sumMax}/${final.rubricTotal} điểm biểu điểm — phần thiếu tính 0 điểm, nên xem lại.`);
@@ -785,7 +816,8 @@ Trả về JSON theo schema.`,
       notes.push(`Có phần không đọc được (? ở ${illegParts.join('/')}) — giáo viên xem lại.`);
     }
     if (sumMismatch) notes.push(`Cộng điểm theo nhóm (${sumByGroup}) lệch tổng điểm (${final.sumPts}) — giáo viên xem lại.`);
-    const needsTeacher = spread == null || spread > 1 || reviewFailed || missingItems || usedFallback || hasIllegible || sumMismatch;
+    const needsTeacher = spread == null || spread > 1 || reviewFailed || missingItems || usedFallback || hasIllegible || sumMismatch
+      || notHandwritten || notHandwrittenSuspect;
     const review = {
       run1: r1 ? { score: r1.score, model: r1.model } : null,
       run2: r2 ? { score: r2.score, model: r2.model } : null,
@@ -795,6 +827,8 @@ Trả về JSON theo schema.`,
       needs_teacher: needsTeacher,
       note: notes.join(' '),
       used_fallback: usedFallback,
+      not_handwritten: notHandwritten,
+      not_handwritten_suspect: notHandwrittenSuspect,
       group_size: S.length, // số học sinh chấm chung 1 lượt gọi
       illegible: illegibleItems,
       rubric_note: final.rubric_note,
@@ -822,6 +856,8 @@ Trả về JSON theo schema.`,
     results[s.i] = {
       ok: true,
       score: final.score,
+      // 0 điểm CẢ BÀI (kể cả phần máy tự chấm) — hàng chờ (gradingQueue.finalize) áp dụng
+      zero_all: notHandwritten ? { reason: 'not_handwritten', feedback: NOT_HANDWRITTEN_FEEDBACK, note: notHandNote } : null,
       feedback: final.feedback,
       details: toDetails(final.items),
       // items: vị trí + kết quả từng ý (không kèm lời giải) để vẽ lại ảnh chấm mà không cần gọi AI lại

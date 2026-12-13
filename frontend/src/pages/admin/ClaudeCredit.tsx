@@ -174,7 +174,7 @@ export default function ClaudeCredit({ hasKey = true }: { hasKey?: boolean }) {
         </div>
       )}
       <div style={{ fontSize: '0.72rem', color: '#999', marginTop: 6 }}>
-        Số tiền là ƯỚC TÍNH theo bảng giá (tính cả cache); số chính xác xem ở console.anthropic.com → Usage. Trước khi Claude chấm một nhóm bài, hệ thống giữ trước đủ tiền cho cả nhóm — không đủ thì không gửi, nên không có bài chấm dở tốn tiền vô ích. Bài nhiều trang hơn trung bình có thể làm vượt trần một chút.
+        Số tiền là ƯỚC TÍNH theo bảng giá (tính cả cache); số chính xác xem ở console.anthropic.com → Usage. Trước khi Claude chấm một nhóm bài, hệ thống giữ trước đủ tiền cho cả nhóm — không đủ thì không gửi. Nhóm đang chấm dở được chấm nốt, nhưng tiêu tới trần + 10% là Claude dừng hẳn tới 0h (bài còn lại chờ Gemini / ngày mai).
       </div>
     </div>
   );
