@@ -14,6 +14,7 @@ const { scheduleRubricGeneration, sanitizePartsConfig, sanitizeHsaConfig, saniti
 const { archiveBeforeResubmit, settleBest, parseBest, bestFilenames } = require('../services/bestAttempt');
 const { removeGradedFiles, gradedPagesForStudent } = require('../services/gradingPages');
 const { addLesson, listLessons, commonErrorHints } = require('../services/gradingLessons');
+const { flagsForHomework, dismissFlag, ensureTables: ensureCopyTables } = require('../services/copyCheck');
 
 router.use(authMiddleware);
 
@@ -303,9 +304,12 @@ router.get('/homework/:id', (req, res) => {
   // Khớp thứ tự với danh sách học sinh đã kéo thả trong lớp (xem teacher.js GET /classes/:id)
   roster.sort((a, b) => (hw.custom_student_order ? (a.sort_order - b.sort_order) : 0) || compareVietnameseName(a.full_name, b.full_name));
   roster.forEach((s) => { delete s.sort_order; });
+  // Cặp bài nghi chép nhau (copyCheck) — giao diện làm nổi bật cho giáo viên
+  let copyFlags = [];
+  try { copyFlags = flagsForHomework(db, hw.id); } catch (e) { console.warn(`[homework] đọc cờ chép bài #${hw.id} lỗi: ${e.message}`); copyFlags = []; }
 
   res.json({
-    ...hw, submissions, roster, is_overdue: hw.due_date ? now > hw.due_date : false,
+    ...hw, submissions, roster, copy_flags: copyFlags, is_overdue: hw.due_date ? now > hw.due_date : false,
     grading_schedule: scheduleMode(),
     next_grading_at: new Date(nextGradingAt(hw.due_date, hw.id)).toISOString(),
     // Đã hẹn đợt chấm sớm (nộp hộ / bấm chấm lại / giờ trung tâm) → giao diện hiện "Sắp chấm" và tự làm mới
@@ -549,6 +553,19 @@ router.put('/homework/:id/report-info', requireRole('teacher', 'admin'), (req, r
     db.prepare('UPDATE homework SET report_date=? WHERE id=?').run(v || null, hw.id);
   }
   res.json(db.prepare('SELECT report_lesson,report_date FROM homework WHERE id=?').get(hw.id));
+});
+
+// ── Bỏ qua cờ nghi chép bài (giáo viên xác nhận "Không phải chép") — chấm lại cũng không hiện lại cặp này ──
+router.post('/homework/:id/copy-flags/:flagId/dismiss', requireRole('teacher', 'admin'), (req, res) => {
+  const db = getDb();
+  const hw = db.prepare('SELECT h.id,c.teacher_id FROM homework h JOIN classes c ON h.class_id=c.id WHERE h.id=?').get(req.params.id);
+  if (!hw) return res.status(404).json({ message: 'Không tìm thấy' });
+  if (req.user.role === 'teacher' && hw.teacher_id !== req.user.id) return res.status(403).json({ message: 'Forbidden' });
+  ensureCopyTables(db);
+  const flag = db.prepare('SELECT id FROM copy_flags WHERE id=? AND homework_id=?').get(Number(req.params.flagId), hw.id);
+  if (!flag) return res.status(404).json({ message: 'Không tìm thấy cờ nghi chép' });
+  dismissFlag(db, flag.id);
+  res.json({ ok: true });
 });
 
 // ── Grade submission (teacher/admin) ──────────────────────────────────

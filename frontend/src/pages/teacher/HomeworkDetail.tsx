@@ -11,8 +11,20 @@ import SubmitForStudentModal from '../../components/SubmitForStudentModal';
 import { toast } from '../../components/Toast';
 import { parsePartsConfig, hasObjectiveParts } from '../../lib/homeworkParts';
 import { summarizeEssayFeedback, homeworkHasEssay } from '../../lib/feedbackSummary';
-import { ChevronLeft, ChevronRight, Users, CheckCircle, XCircle, Clock, Bot, Star, Eye, Download, Repeat, Camera, AlertTriangle } from 'lucide-react';
+import { ChevronLeft, ChevronRight, Users, CheckCircle, XCircle, Clock, Bot, Star, Eye, Download, Repeat, Camera, AlertTriangle, Columns2, ShieldOff } from 'lucide-react';
 import { gradedPageUrls, gradedReview } from '../../lib/gradedPages';
+import CopyCompare, { aiVerdictText, type CopyFlag } from '../../components/CopyCompare';
+
+// Bài bị cho 0 điểm vì KHÔNG TỰ VIẾT TAY (ảnh chụp màn hình / lời giải in sẵn / ảnh AI tạo): dòng chi tiết có zero_all.
+// Trả về lý do (chuỗi) hoặc null.
+function notHandwrittenZero(s: any): string | null {
+  if (!s?.grading_details) return null;
+  try {
+    const arr = typeof s.grading_details === 'string' ? JSON.parse(s.grading_details) : s.grading_details;
+    const d = Array.isArray(arr) ? arr.find((x: any) => x && x.zero_all === 'not_handwritten') : null;
+    return d ? (d.comment || 'Bài nộp không phải bài tự viết tay → 0 điểm') : null;
+  } catch { return null; }
+}
 
 // Danh sách URL file của một bài nộp (hỗ trợ cũ: 1 file, mới: nhiều file dạng JSON)
 function submissionFileUrls(s: any): string[] {
@@ -55,7 +67,9 @@ export default function HomeworkDetail() {
   // Học sinh đang được giáo viên nộp hộ (mở hộp chụp ảnh / chọn file)
   const [submitFor, setSubmitFor] = useState<any>(null);
   // Thanh chọn: tất cả / đã nộp / chưa nộp (lọc danh sách) hoặc "Nhận xét" (khối nhận xét cả lớp)
-  const [filter, setFilter] = useState<'all' | 'submitted' | 'missing' | 'review'>('all');
+  const [filter, setFilter] = useState<'all' | 'submitted' | 'missing' | 'review' | 'attention'>('all');
+  // Cặp bài nghi chép đang mở ở chế độ so sánh 2 bài
+  const [compare, setCompare] = useState<CopyFlag | null>(null);
 
   useEffect(() => { fetchHw(); }, [id]);
 
@@ -229,8 +243,36 @@ export default function HomeworkDetail() {
   const missingCount = roster.length - submittedCount;
   const scheduledCount = roster.filter((s: any) => s.grading_status === 'scheduled').length;
   const graded = hw.submissions?.filter((s: any) => s.score !== null).length || 0;
+  // ── Bài cần thầy cô chú ý: không tự viết tay (0đ) / nghi không tự viết tay / nghi chép bài ──
+  const copyFlags: CopyFlag[] = hw.copy_flags || [];
+  const activeFlags = copyFlags.filter((f) => f.ai_verdict !== 'no');
+  const aiClearedFlags = copyFlags.filter((f) => f.ai_verdict === 'no');
+  const rosterBySub = new Map<number, any>(roster.filter((s: any) => s.submission_id).map((s: any) => [s.submission_id, s]));
+  const attention = new Map<number, { zero: string | null; suspect: boolean; copies: CopyFlag[] }>();
+  roster.forEach((s: any) => {
+    if (!s.submission_id) return;
+    const zero = notHandwrittenZero(s);
+    const suspect = !zero && !!gradedReview(s.graded_pages)?.not_handwritten_suspect;
+    const copies = activeFlags.filter((f) => f.sub_a === s.submission_id || f.sub_b === s.submission_id);
+    if (zero || suspect || copies.length) attention.set(s.student_id, { zero, suspect, copies });
+  });
+  const zeroCount = [...attention.values()].filter((a) => a.zero).length;
+  const suspectCount = [...attention.values()].filter((a) => a.suspect).length;
+  const attentionCount = attention.size;
+  const subName = (subId: number, fallback?: string | null) => rosterBySub.get(subId)?.full_name || fallback || `Bài #${subId}`;
+  const dismissCopyFlag = async (f: CopyFlag) => {
+    try {
+      await api.post(`/homework/${id}/copy-flags/${f.id}/dismiss`);
+      toast.success('Đã bỏ cờ nghi chép cho cặp này');
+      setCompare(null);
+      fetchHw();
+    } catch (err: any) { toast.error(err.response?.data?.message || 'Không bỏ cờ được'); }
+  };
+  // Hết bài cần chú ý mà vẫn đang chọn tab "Cần chú ý" → hiện tất cả
+  const effFilter = filter === 'attention' && attentionCount === 0 ? 'all' : filter;
   const visibleRoster = roster.filter((s: any) =>
-    filter === 'all' ? true : filter === 'submitted' ? !!s.submission_id : !s.submission_id);
+    effFilter === 'attention' ? attention.has(s.student_id)
+      : effFilter === 'all' ? true : effFilter === 'submitted' ? !!s.submission_id : !s.submission_id);
   // Xem bài từng học sinh: nút ‹ Bài trước / Bài sau › (hoặc phím ← →) chuyển nhanh theo đúng thứ tự danh sách đang
   // lọc, chỉ qua các em có bài để xem. Em đã chấm → mở ảnh bài chấm; chưa chấm → mở ảnh bài gốc.
   const viewables = visibleRoster.filter((s: any) => s.submission_id && (gradedPageUrls(s.graded_pages).length > 0 || submissionFileUrls(s).length > 0));
@@ -342,11 +384,12 @@ export default function HomeworkDetail() {
               { key: 'all', label: `Tất cả (${roster.length})` },
               { key: 'submitted', label: `Đã nộp (${submittedCount})` },
               { key: 'missing', label: `Chưa nộp (${missingCount})` },
+              ...(attentionCount > 0 ? [{ key: 'attention', label: `Cần chú ý (${attentionCount})` }] : []),
               { key: 'review', label: 'Nhận xét' },
-            ] as const).map(({ key, label }) => (
+            ] as { key: typeof filter; label: string }[]).map(({ key, label }) => (
               <button key={key} className="btn btn-sm" onClick={() => setFilter(key)}
-                style={{ background: filter === key ? 'white' : 'transparent', boxShadow: filter === key ? '0 2px 6px rgba(0,0,0,0.08)' : 'none', color: filter === key ? '#C62828' : '#888', border: 'none' }}>
-                {label}
+                style={{ background: effFilter === key ? 'white' : 'transparent', boxShadow: effFilter === key ? '0 2px 6px rgba(0,0,0,0.08)' : 'none', color: key === 'attention' || effFilter === key ? '#C62828' : '#888', fontWeight: key === 'attention' ? 700 : undefined, border: 'none' }}>
+                {key === 'attention' && <AlertTriangle size={12} style={{ marginRight: 4 }} />}{label}
               </button>
             ))}
           </div>
@@ -364,8 +407,50 @@ export default function HomeworkDetail() {
           </button>
         </div>
       </div>
+      {/* CẢNH BÁO: bài không tự viết tay / nghi không tự viết tay / cặp nghi chép bài — giáo viên phải thấy ngay */}
+      {attentionCount > 0 && (
+        <div style={{ marginTop: 12, border: '2px solid #C62828', background: '#FFF1F1', borderRadius: 10, padding: '0.75rem 1rem' }}>
+          {(
+            <>
+              <div style={{ fontWeight: 800, color: '#C62828', fontSize: '1rem', display: 'flex', alignItems: 'center', gap: 6 }}>
+                <AlertTriangle size={18} /> ⚠ Cần thầy cô chú ý
+              </div>
+              <ul style={{ margin: '6px 0 0', paddingLeft: 20, color: '#B71C1C', fontSize: '0.88rem' }}>
+                {zeroCount > 0 && <li><strong>{zeroCount} bài</strong> không tự viết tay (ảnh chụp màn hình / lời giải in sẵn / ảnh AI tạo) — đã cho 0 điểm</li>}
+                {suspectCount > 0 && <li><strong>{suspectCount} bài</strong> nghi không tự viết tay</li>}
+                {activeFlags.length > 0 && <li><strong>{activeFlags.length} cặp</strong> nghi chép bài</li>}
+              </ul>
+            </>
+          )}
+          {copyFlags.length > 0 && (
+            <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {[...activeFlags, ...aiClearedFlags].map((f) => {
+                const cleared = f.ai_verdict === 'no';
+                return (
+                  <div key={f.id} style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: '0.84rem', padding: '6px 8px', background: cleared ? '#F7F7F7' : 'white', borderRadius: 8, color: cleared ? '#999' : '#333', border: cleared ? '1px solid #EEE' : '1px solid #F5C6C6' }}>
+                    <span style={{ flex: 1, minWidth: 240 }}>
+                      <strong style={{ color: cleared ? '#999' : '#C62828' }}>{subName(f.sub_a, f.name_a)} ↔ {subName(f.sub_b, f.name_b)}</strong>
+                      {' · '}{Math.round((f.score || 0) * 100)}%
+                      {' · '}{(f.reasons || []).slice(0, 2).join('; ')}{(f.reasons || []).length > 2 ? '; …' : ''}
+                      {' · '}<span style={{ color: cleared ? '#999' : f.ai_verdict === 'yes' ? '#C62828' : '#6A1B9A', fontWeight: f.ai_verdict === 'yes' ? 700 : undefined }}>
+                        {cleared ? 'AI cho là không chép' : `AI: ${aiVerdictText(f)}`}
+                      </span>
+                    </span>
+                    <button className="btn btn-secondary btn-sm" style={{ whiteSpace: 'nowrap' }} onClick={() => setCompare(f)}>
+                      <Columns2 size={13} /> So sánh 2 bài
+                    </button>
+                    <button className="btn btn-ghost btn-sm" style={{ whiteSpace: 'nowrap' }} onClick={() => dismissCopyFlag(f)}>
+                      <ShieldOff size={13} /> Không phải chép
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
       {/* Mục "Nhận xét": tổng quan điểm, phổ điểm, nhận xét ngắn từng học sinh — thay cho bảng danh sách */}
-      {filter === 'review' ? (
+      {effFilter === 'review' ? (
         <div style={{ marginTop: 12 }}><HomeworkReport hw={hw} roster={roster} onSaveMarks={saveMarks} onSaveInfo={saveReportInfo} /></div>
       ) : (
       <div className="table-wrap" style={{ marginTop: 12 }}>
@@ -388,9 +473,36 @@ export default function HomeworkDetail() {
               const graded = submitted ? gradedPageUrls(s.graded_pages) : [];
               const review = submitted ? gradedReview(s.graded_pages) : null;
               const at = submitted ? new Date(s.submitted_at) : null;
+              const att = attention.get(s.student_id);
               return (
-                <tr key={s.student_id}>
-                  <td><strong>{s.full_name}</strong><div style={{ fontSize: '0.76rem', color: '#999' }}>{s.username}</div></td>
+                <tr key={s.student_id} style={att ? { background: '#FFF1F1' } : undefined}>
+                  <td style={att ? { borderLeft: '4px solid #C62828' } : undefined}>
+                    <strong>{s.full_name}</strong><div style={{ fontSize: '0.76rem', color: '#999' }}>{s.username}</div>
+                    {att && (
+                      <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3, marginTop: 4 }}>
+                        {att.zero && (
+                          <span title={att.zero} style={{ background: '#C62828', color: 'white', fontWeight: 700, fontSize: '0.7rem', padding: '2px 8px', borderRadius: 99, whiteSpace: 'nowrap' }}>
+                            Không tự viết tay · 0đ
+                          </span>
+                        )}
+                        {att.suspect && (
+                          <span title={review?.note || 'Một lần AI chấm nghi bài không tự viết tay — vẫn giữ điểm, thầy cô xem lại'}
+                            style={{ background: '#FFF3E0', color: '#E65100', border: '1px solid #FFB74D', fontWeight: 700, fontSize: '0.7rem', padding: '1px 8px', borderRadius: 99, whiteSpace: 'nowrap' }}>
+                            Nghi không tự viết tay
+                          </span>
+                        )}
+                        {att.copies.map((f) => {
+                          const other = f.sub_a === s.submission_id ? subName(f.sub_b, f.name_b) : subName(f.sub_a, f.name_a);
+                          return (
+                            <button key={f.id} type="button" onClick={() => setCompare(f)} title={(f.reasons || []).join('\n') + '\n→ Bấm để so sánh 2 bài'}
+                              style={{ background: 'white', color: '#C62828', border: '1.5px solid #C62828', fontWeight: 700, fontSize: '0.7rem', padding: '1px 8px', borderRadius: 99, cursor: 'pointer', whiteSpace: 'nowrap' }}>
+                              Nghi chép: {other} ({Math.round((f.score || 0) * 100)}%){f.ai_verdict === 'yes' ? ' · AI xác nhận' : ''}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </td>
                   <td>
                     {submitted
                       ? <>
@@ -560,6 +672,18 @@ export default function HomeworkDetail() {
           onClose={() => { setViewFiles(null); setViewFilesOf(null); }}
           title={viewFilesOf ? `Bài làm: ${viewFilesOf.full_name}` : undefined}
           headerExtra={viewFilesOf ? navButtons : undefined}
+        />
+      )}
+
+      {/* So sánh 2 bài nghi chép nhau (ảnh bài gốc, 2 cột) */}
+      {compare && (
+        <CopyCompare
+          key={`copy-${compare.id}`}
+          flag={compare}
+          subA={rosterBySub.get(compare.sub_a)}
+          subB={rosterBySub.get(compare.sub_b)}
+          onClose={() => setCompare(null)}
+          onDismiss={() => dismissCopyFlag(compare)}
         />
       )}
 

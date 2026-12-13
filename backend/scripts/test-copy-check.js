@@ -142,7 +142,7 @@ const WRONG_STEP = 'V = π∫(1 - x^2)dx từ -1 đến 1 = π(x - x^3/3) = 4π/
   assert.deepStrictEqual(res.verdict, 'yes');
   assert.strictEqual(seen.length, 1);
   assert.strictEqual(seen[0].images, 2, 'gửi ảnh của cả 2 bài');
-  assert.ok(seen[0].models.length > 0 && seen[0].models.every((m) => /^gemini-[\d.]+-flash$/.test(m)),
+  assert.ok(seen[0].models.length > 0 && JSON.stringify(seen[0].models) === JSON.stringify(['gemini-3-flash-preview']),
     'lớp 3 chỉ dùng Gemini Flash (không Lite, không Claude): ' + seen[0].models.join(','));
   list = cc.flagsForHomework(db, 7);
   assert.strictEqual(list[0].ai_verdict, 'yes');

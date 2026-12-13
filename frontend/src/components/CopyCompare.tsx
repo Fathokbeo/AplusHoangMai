@@ -1,0 +1,102 @@
+import { useEffect, useState } from 'react';
+import { X, ShieldOff, Bot, AlertTriangle } from 'lucide-react';
+
+// Cặp bài nghi chép nhau (server: copyCheck.flagsForHomework)
+export type CopyFlag = {
+  id: number;
+  sub_a: number;
+  sub_b: number;
+  student_a?: number;
+  student_b?: number;
+  name_a?: string | null;
+  name_b?: string | null;
+  score: number;
+  layer: 'image' | 'text' | 'objective' | null;
+  certain: boolean;
+  reasons: string[];
+  ai_verdict: 'yes' | 'no' | 'unsure' | 'error' | null;
+  ai_note?: string | null;
+};
+
+export const AI_VERDICT_LABEL: Record<string, string> = {
+  yes: 'xác nhận chép', no: 'cho là không chép', unsure: 'chưa chắc', error: 'chưa kiểm tra được',
+};
+export const aiVerdictText = (f: CopyFlag) => (f.certain && !f.ai_verdict ? 'không cần (trùng file)' : f.ai_verdict ? AI_VERDICT_LABEL[f.ai_verdict] || f.ai_verdict : 'đang kiểm tra');
+
+// Danh sách URL file bài nộp GỐC (cũ: 1 file, mới: nhiều file dạng JSON)
+function submissionFileUrls(s: any): string[] {
+  if (!s) return [];
+  let names: string[] = [];
+  if (s.files) { try { const a = JSON.parse(s.files); if (Array.isArray(a)) names = a; } catch { /* ignore */ } }
+  if (names.length === 0 && s.file_path) names = [s.file_path];
+  return names.map((n: string) => `/uploads/submissions/${n}`);
+}
+const isPdf = (url: string) => url.split('?')[0].toLowerCase().endsWith('.pdf');
+
+// So sánh 2 bài nghi chép nhau: 2 cột (màn hình hẹp xếp dọc), mỗi cột toàn bộ ảnh bài gốc xếp dọc, cuộn được.
+export default function CopyCompare({ flag, subA, subB, onClose, onDismiss }: {
+  flag: CopyFlag; subA: any; subB: any; onClose: () => void; onDismiss: () => void | Promise<void>;
+}) {
+  const [wide, setWide] = useState(typeof window !== 'undefined' ? window.innerWidth >= 900 : true);
+  useEffect(() => {
+    const onResize = () => setWide(window.innerWidth >= 900);
+    const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+    window.addEventListener('resize', onResize);
+    window.addEventListener('keydown', onKey);
+    return () => { window.removeEventListener('resize', onResize); window.removeEventListener('keydown', onKey); };
+  }, [onClose]);
+
+  const nameA = subA?.full_name || flag.name_a || 'Học sinh A';
+  const nameB = subB?.full_name || flag.name_b || 'Học sinh B';
+  const pct = Math.round((flag.score || 0) * 100);
+
+  const column = (name: string, sub: any) => {
+    const urls = submissionFileUrls(sub);
+    return (
+      <div style={{ flex: wide ? 1 : 'none', minWidth: 0, minHeight: 0, height: wide ? 'auto' : '80vh', display: 'flex', flexDirection: 'column', borderLeft: '1px solid #EEE' }}>
+        <div style={{ padding: '6px 10px', fontWeight: 700, background: '#FFF1F1', color: '#C62828', borderBottom: '1px solid #F5C6C6' }}>
+          {name}{sub?.score != null ? <span style={{ fontWeight: 400, color: '#777' }}> · {sub.score} điểm</span> : null}
+        </div>
+        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', background: '#2A2A35', padding: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
+          {urls.length === 0 && <div style={{ color: '#ddd', textAlign: 'center', padding: '2rem' }}>Không có ảnh bài nộp</div>}
+          {urls.map((u, k) => (isPdf(u)
+            ? <iframe key={k} src={u} title={`${name} — file ${k + 1}`} style={{ width: '100%', height: '80vh', border: 'none', background: 'white', flexShrink: 0 }} />
+            : <img key={k} src={u} alt={`${name} — trang ${k + 1}`} style={{ width: '100%', height: 'auto', background: 'white', flexShrink: 0 }} />))}
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div style={{ background: 'white', borderRadius: 12, width: '96vw', height: '94vh', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}
+        onClick={(e) => e.stopPropagation()}>
+        <div style={{ padding: '0.75rem 1rem', borderBottom: '1px solid #EEE', display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <span style={{ fontWeight: 700, color: '#C62828', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+            <AlertTriangle size={16} /> So sánh bài: {nameA} ↔ {nameB}
+            <span style={{ fontWeight: 400, color: '#888' }}>· giống {pct}%</span>
+          </span>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+            <button className="btn btn-ghost btn-sm" onClick={() => onDismiss()} title="Bỏ cờ nghi chép cho cặp này (chấm lại cũng không hiện lại)">
+              <ShieldOff size={13} /> Không phải chép
+            </button>
+            <button className="btn btn-ghost btn-sm" onClick={onClose}><X size={13} /> Đóng</button>
+          </div>
+        </div>
+        <div style={{ padding: '0.5rem 1rem', borderBottom: '1px solid #EEE', fontSize: '0.82rem', background: '#FFFAFA', maxHeight: '20vh', overflowY: 'auto' }}>
+          <ul style={{ margin: 0, paddingLeft: 18, color: '#B71C1C' }}>
+            {(flag.reasons || []).map((r, i) => <li key={i}>{r}</li>)}
+          </ul>
+          <div style={{ marginTop: 4, color: flag.ai_verdict === 'yes' ? '#C62828' : '#555', display: 'flex', gap: 6, alignItems: 'flex-start' }}>
+            <Bot size={14} style={{ flexShrink: 0, marginTop: 2, color: '#6A1B9A' }} />
+            <span><strong>AI:</strong> {aiVerdictText(flag)}{flag.ai_note && flag.ai_verdict !== 'error' ? ` — ${flag.ai_note}` : ''}</span>
+          </div>
+        </div>
+        <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: wide ? 'row' : 'column', overflowY: wide ? 'hidden' : 'auto' }}>
+          {column(nameA, subA)}
+          {column(nameB, subB)}
+        </div>
+      </div>
+    </div>
+  );
+}

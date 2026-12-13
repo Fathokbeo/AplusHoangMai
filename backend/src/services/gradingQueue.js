@@ -509,6 +509,13 @@ function finalize(kind, K, sub, submissionId, ctx, aiResult) {
   removeGradedFiles(sub.graded_pages); // ảnh chấm của lần chấm trước (chấm lại) không còn dùng
   db.prepare(`UPDATE ${K.table} SET score=?,feedback=?,grading_details=?,graded_pages=?,graded_at=?,graded_by_ai=?,grading_status='done' WHERE id=?`)
     .run(total, feedback, JSON.stringify(details), aiMarks ? JSON.stringify(aiMarks) : null, new Date().toISOString(), needAi ? 1 : 0, submissionId);
+  // Phát hiện chép bài giữa các bạn cùng bài tập (lỗi không làm hỏng việc chấm). Bài 0 điểm vì không tự viết tay:
+  // dùng chi tiết TRƯỚC khi đổi 0 điểm để biết câu nào em làm sai thật.
+  if (kind === 'hw') {
+    try {
+      require('./copyCheck').onGraded(db, { sub, submissionId, aiResult, details: zeroAll ? [...det.details, ...aiGradedDetails] : details });
+    } catch (e) { console.warn(`[grading-queue] kiểm tra chép bài #${submissionId} lỗi: ${e.message}`); }
+  }
   if (K.settle) K.settle(db, submissionId); // nộp nhiều lần → giữ lần có điểm cao nhất
   console.log(`[grading-queue] ✅ Đã chấm ${kind} #${submissionId}: ${total}/${sub.max_score}${needAi ? ' (auto+AI)' : ' (auto)'}`);
   return { score: total, feedback, details };

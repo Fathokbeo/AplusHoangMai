@@ -777,6 +777,8 @@ Trả về JSON theo schema.`,
     const notHandwritten = handVotes.length > 0 && handVotes.every((r) => r.not_handwritten);
     const notHandwrittenSuspect = !notHandwritten && handVotes.some((r) => r.not_handwritten);
     const notHandNote = (handVotes.find((r) => r.not_handwritten_note) || {}).not_handwritten_note || '';
+    // Giữ bài làm THẬT (trước khi đổi 0 điểm) để làm dấu vân tay phát hiện chép bài
+    const workItems = final.items;
     if (notHandwritten) {
       final = {
         ...final,
@@ -859,6 +861,11 @@ Trả về JSON theo schema.`,
       score: final.score,
       // 0 điểm CẢ BÀI (kể cả phần máy tự chấm) — hàng chờ (gradingQueue.finalize) áp dụng
       zero_all: notHandwritten ? { reason: 'not_handwritten', feedback: NOT_HANDWRITTEN_FEEDBACK, note: notHandNote } : null,
+      // Dấu vân tay bài làm (dHash từng trang + nội dung từng ý) — copyCheck so với bài các bạn cùng bài tập
+      fingerprint: {
+        page_hashes: (s.pages || []).map((p) => p.dhash).filter(Boolean),
+        items: workItems.map((it) => ({ question: it.question, kind: it.kind, status: it.status, student_work: it.student_work, errors: (it.errors || []).map((e) => e.note).filter(Boolean) })),
+      },
       feedback: final.feedback,
       details: toDetails(final.items),
       // items: vị trí + kết quả từng ý (không kèm lời giải) để vẽ lại ảnh chấm mà không cần gọi AI lại

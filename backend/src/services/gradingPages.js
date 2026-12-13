@@ -136,7 +136,10 @@ async function withImageSlot(fn) {
 async function preparePagesRaw(filePaths) {
   const pages = [];
   const add = (file, filePage, canvas) => {
-    pages.push({ index: pages.length + 1, file, filePage, width: canvas.width, height: canvas.height, jpeg: canvas.toBuffer('image/jpeg', 88) });
+    // dHash trang (phát hiện ảnh chép/chụp lại) — tính trước khi thu canvas về 1×1
+    let dhash = null;
+    try { dhash = require('./copyCheck').dhashFromCanvas(canvas); } catch { dhash = null; }
+    pages.push({ index: pages.length + 1, file, filePage, width: canvas.width, height: canvas.height, jpeg: canvas.toBuffer('image/jpeg', 88), dhash });
     canvas.width = 1; canvas.height = 1; // trả bộ nhớ ảnh lớn ngay
   };
   for (const fp of filePaths) {
@@ -923,6 +926,38 @@ async function orientationPreview(page, deg, maxEdge = 768) {
   return buf;
 }
 
+// Ảnh XEM TRƯỚC nhỏ từ file bài nộp gốc (cho AI so 2 bài nghi chép): tối đa maxPages trang, cạnh dài ≤ maxEdge.
+// Ảnh JPG xoay theo EXIF; PDF lấy trang đầu. File đọc lỗi → bỏ qua. Trả mảng Buffer JPEG.
+async function previewsFromFiles(filePaths, { maxPages = 2, maxEdge = 768 } = {}) {
+  const out = [];
+  for (const fp of filePaths || []) {
+    if (out.length >= maxPages) break;
+    try {
+      const ext = path.extname(fp).toLowerCase();
+      let c;
+      if (ext === '.pdf') {
+        const pgs = await renderPdfPages(fp);
+        if (!pgs.length) continue;
+        const first = pgs[0].canvas;
+        const k = Math.min(1, maxEdge / Math.max(first.width, first.height));
+        c = createCanvas(Math.max(1, Math.round(first.width * k)), Math.max(1, Math.round(first.height * k)));
+        c.getContext('2d').drawImage(first, 0, 0, c.width, c.height);
+        pgs.forEach((p) => { p.canvas.width = 1; p.canvas.height = 1; });
+      } else {
+        const buf = fs.readFileSync(fp);
+        const img = await loadImage(buf);
+        const orient = (ext === '.jpg' || ext === '.jpeg') ? jpegOrientation(buf) : 1;
+        c = drawOriented(img, orient, maxEdge);
+      }
+      out.push(c.toBuffer('image/jpeg', 80));
+      c.width = 1; c.height = 1;
+    } catch (e) {
+      console.warn('[grading-pages] không tạo được ảnh xem trước:', path.basename(fp), e.message);
+    }
+  }
+  return out;
+}
+
 // Xóa các ảnh đã chấm cũ (danh sách tên file JSON hoặc mảng).
 function removeGradedFiles(raw) {
   let list = raw;
@@ -950,4 +985,5 @@ module.exports = {
   // Vẽ kết quả lên ảnh cũng giải mã ảnh → cùng hàng đợi xử lý ảnh
   renderGradedPages: (...args) => withImageSlot(() => renderGradedPages(...args)),
   orientationPreview: (...args) => withImageSlot(() => orientationPreview(...args)),
+  previewsFromFiles: (...args) => withImageSlot(() => previewsFromFiles(...args)),
   removeGradedFiles, gradedPagesForStudent, boxToRect, rotateBox, findSpot, GRADED_DIR };
