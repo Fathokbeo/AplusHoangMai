@@ -474,6 +474,21 @@ function findSpot(inkMap, W, H, w, h, preferX, preferY, placed) {
       }
     }
   }
+  // Quanh chỗ muốn đặt đã kín (cuối trang chật) → tìm chỗ trống GẦN NHẤT trên cả trang, thay vì đặt đè lên các nhãn
+  // đã vẽ (chữ chấm bị dính chồng vào nhau). Không có chỗ nào sạch mực → ít nhất không chồng nhãn khác.
+  const coarse = step * 3;
+  let best = null;
+  let bestNoInk = null;
+  for (let y = pad; y + h <= H - pad; y += coarse) {
+    for (let x = pad; x + w <= W - pad; x += coarse) {
+      if (overlapsPlaced(x, y, w, h, placed)) continue;
+      const d = (x - px) ** 2 + (y - py) ** 2;
+      if (inkMap.isInkFree(x, y, w, h)) { if (!best || d < best.d) best = { x, y, d }; }
+      else if (!bestNoInk || d < bestNoInk.d) bestNoInk = { x, y, d };
+    }
+  }
+  if (best) return { x: best.x, y: best.y };
+  if (bestNoInk) return { x: bestNoInk.x, y: bestNoInk.y };
   return { x: px, y: py };
 }
 
@@ -896,6 +911,18 @@ async function renderGradedPages(pages, final, opts = {}) {
   return out;
 }
 
+// Ảnh NHỎ của 1 trang sau khi xoay `deg` độ (để AI nhẹ kiểm tra chữ có đứng thẳng không) — JPEG cạnh dài ≤ maxEdge.
+async function orientationPreview(page, deg, maxEdge = 768) {
+  const img = await loadImage(page.jpeg);
+  const c = rotatedCanvas(img, deg);
+  const k = Math.min(1, maxEdge / Math.max(c.width, c.height));
+  const out = createCanvas(Math.max(1, Math.round(c.width * k)), Math.max(1, Math.round(c.height * k)));
+  out.getContext('2d').drawImage(c, 0, 0, out.width, out.height);
+  const buf = out.toBuffer('image/jpeg', 80);
+  c.width = 1; out.width = 1;
+  return buf;
+}
+
 // Xóa các ảnh đã chấm cũ (danh sách tên file JSON hoặc mảng).
 function removeGradedFiles(raw) {
   let list = raw;
@@ -922,4 +949,5 @@ module.exports = {
   preparePages, preparePagesRaw,
   // Vẽ kết quả lên ảnh cũng giải mã ảnh → cùng hàng đợi xử lý ảnh
   renderGradedPages: (...args) => withImageSlot(() => renderGradedPages(...args)),
-  removeGradedFiles, gradedPagesForStudent, boxToRect, rotateBox, GRADED_DIR };
+  orientationPreview: (...args) => withImageSlot(() => orientationPreview(...args)),
+  removeGradedFiles, gradedPagesForStudent, boxToRect, rotateBox, findSpot, GRADED_DIR };

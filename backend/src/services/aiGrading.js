@@ -4,7 +4,7 @@ const { parsePartsConfig, partEnabled, describeAnswerKey, describeStudentAnswers
 const { generateJson, generateJsonMulti, isQuotaError } = require('./geminiClient');
 const { withCacheBreak } = require('./claudeClient');
 const claudeRoles = require('./claudeRoles');
-const { preparePages, renderGradedPages } = require('./gradingPages');
+const { preparePages, renderGradedPages, orientationPreview } = require('./gradingPages');
 
 // ── Chọn model ───────────────────────────────────────────────────────────────────────
 // Thứ tự ưu tiên khi chấm (xoay vòng ở geminiClient.generateJson):
@@ -841,6 +841,7 @@ Trả về JSON theo schema.`,
     // Vẽ kết quả lên ảnh bài làm (đúng thứ tự trang)
     let graded = [];
     if (s.annotatePrefix && s.N) {
+      try { final = await verifyPageRotation(s.pages, final, [r1, r2]); } catch (e) { console.warn(`[AI grading] kiểm tra chiều xoay lỗi: ${e.message}`); }
       try {
         graded = await renderGradedPages(s.pages, final, {
           prefix: s.annotatePrefix,
@@ -890,6 +891,47 @@ Trả về JSON theo schema.`,
     };
   }
   return results;
+}
+
+// ── Kiểm tra lại chiều xoay trang trước khi vẽ bút đỏ ─────────────────────────────────────────────
+// AI chấm hay nhầm 90° ↔ 270° (13/12/2026: Claude trả 90 cho trang phải xoay 270 → ảnh chấm ra chữ LỘN NGƯỢC, nhãn
+// điểm dồn cục ở mép trang). Cho model nhẹ xem các bản xoay của CÙNG trang, hỏi bản nào chữ đứng thẳng — so sánh
+// trực tiếp bằng mắt chắc hơn nhiều so với đoán "đầu dòng chữ quay về bên nào". Chỉ kiểm tra trang AI bảo phải xoay,
+// trang chụp NGANG, hoặc các lượt chấm trả khác nhau. Lỗi / không chắc → giữ như AI trả.
+const ORIENT_PROMPT = `Các ảnh dưới đây là CÙNG MỘT trang bài làm viết tay, chỉ khác nhau góc xoay. Ảnh nào có chữ viết ĐỨNG THẲNG, đọc được bình thường từ trái sang phải, từ trên xuống dưới (không nằm ngang, không lộn ngược)?
+Chỉ trả về JSON THUẦN: {"upright": "<chữ cái của ảnh đó>"}. Không chắc thì {"upright": ""}.`;
+async function verifyPageRotation(pages, final, runs) {
+  if (!Array.isArray(final.page_rotation) || !Array.isArray(pages)) return final;
+  const rot = [...final.page_rotation];
+  let changed = false;
+  for (const page of pages) {
+    const i = page.index - 1;
+    if (i < 0 || i >= rot.length) continue;
+    const deg = Number(rot[i]) || 0;
+    const disagree = runs.filter(Boolean).some((r) => Array.isArray(r.page_rotation) && (Number(r.page_rotation[i]) || 0) !== deg);
+    const landscape = page.width > page.height * 1.1;
+    if (!deg && !disagree && !landscape) continue;
+    // Bản AI chọn + bản xoay thêm 180°; trang chụp ngang mà AI chọn 0/180 → thêm cả 2 hướng đứng
+    const cands = [deg, (deg + 180) % 360];
+    if (landscape && deg % 180 === 0) cands.push(90, 270);
+    const letters = ['A', 'B', 'C', 'D'];
+    try {
+      const imgs = [];
+      for (const d of cands) imgs.push(await orientationPreview(page, d));
+      const parts = [{ text: ORIENT_PROMPT }];
+      imgs.forEach((b, k) => { parts.push({ text: `Ảnh ${letters[k]}:` }, { inlineData: { data: b.toString('base64'), mimeType: 'image/jpeg' } }); });
+      const r = await generateJson(liteModels(), parts, { thinkingLevel: 'low', claudeEffort: claudeRoles.effortFor('light'), temperature: 0, maxOutputTokens: 256 });
+      const k = letters.indexOf(String((r.json && r.json.upright) || '').trim().toUpperCase().slice(0, 1));
+      if (k > 0 && k < cands.length) {
+        console.log(`[AI grading] trang ${page.index}: AI chấm bảo xoay ${deg}° nhưng kiểm tra lại (${r.model}) chữ đứng thẳng khi xoay ${cands[k]}° → sửa`);
+        rot[i] = cands[k];
+        changed = true;
+      }
+    } catch (e) {
+      console.warn(`[AI grading] không kiểm tra lại được chiều xoay trang ${page.index}: ${e.message}`);
+    }
+  }
+  return changed ? { ...final, page_rotation: rot } : final;
 }
 
 // Chấm 1 bài (giáo viên bấm "chấm lại", bài thi thử...): nhóm 1 học sinh.
@@ -978,4 +1020,4 @@ function normalizeExtractedKey(parsed, cfg) {
   return out;
 }
 
-module.exports = { withRole, gradeSubmission, gradeGroup, extractAnswerKey, generateFeedbackRubric, normalizeResult, gradingModels, strongModels, fallbackModels, preciseModels, BANNED_MODELS };
+module.exports = { withRole, gradeSubmission, gradeGroup, verifyPageRotation, extractAnswerKey, generateFeedbackRubric, normalizeResult, gradingModels, strongModels, fallbackModels, preciseModels, BANNED_MODELS };
