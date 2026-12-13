@@ -6,6 +6,8 @@
 //     mode 'monthly' : trần mỗi ngày = tổng credit ÷ 30 (mặc định khi đã nhập tổng credit)
 //     mode 'daily'   : tự đặt trần mỗi ngày (daily_usd)
 //     mode 'off'     : không giới hạn
+//     sunday_usd     : (tuỳ chọn, cho 'monthly' / 'daily') trần RIÊNG cho Chủ nhật — ngày chấm nhiều nhất. Với 'monthly',
+//                      các ngày thường chia đều phần còn lại: (tổng − sunday_usd × 30/7) ÷ (30 − 30/7).
 //   total_usd + start_day (ngày nạp) để tính "đã tiêu từ lúc nạp / còn lại".
 //   Chưa cài gì → dùng biến môi trường CLAUDE_DAILY_BUDGET_USD (nếu có).
 // - Chạm trần → Claude tạm nghỉ tới 0h hôm sau (aiGrading.claudeModels bỏ Claude khỏi danh sách; hàng chờ đợi Gemini).
@@ -92,6 +94,7 @@ function getSettings() {
     total_usd: s && Number(s.total_usd) > 0 ? Number(s.total_usd) : null,
     daily_usd: s && Number(s.daily_usd) > 0 ? Number(s.daily_usd) : null,
     start_day: s && /^\d{4}-\d{2}-\d{2}$/.test(String(s.start_day || '')) ? s.start_day : null,
+    sunday_usd: s && Number(s.sunday_usd) > 0 ? Number(s.sunday_usd) : null,
   };
 }
 
@@ -103,20 +106,39 @@ function saveSettings(input = {}) {
     total_usd: num(input.total_usd),
     daily_usd: num(input.daily_usd),
     start_day: /^\d{4}-\d{2}-\d{2}$/.test(String(input.start_day || '')) ? input.start_day : vnDay(),
+    sunday_usd: mode === 'off' ? null : num(input.sunday_usd),
   };
   if (mode === 'monthly' && !s.total_usd) throw new Error('Nhập tổng số credit (USD) để chia đều cho 30 ngày');
   if (mode === 'daily' && !s.daily_usd) throw new Error('Nhập số USD tối đa mỗi ngày');
+  if (mode === 'monthly' && s.sunday_usd && !(capsOf(s).weekday > 0)) {
+    throw new Error(`Trần Chủ nhật quá lớn: ${s.sunday_usd} USD × ~4,3 Chủ nhật đã hết tổng ${s.total_usd} USD, ngày thường không còn tiền`);
+  }
   db().prepare('INSERT INTO site_settings (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value')
     .run(SETTING_KEY, JSON.stringify(s));
   return s;
 }
 
-// Trần hôm nay (USD) hoặc null = không giới hạn
-function dailyCap(s = getSettings()) {
-  if (s.mode === 'monthly') return s.total_usd ? round4(s.total_usd / 30) : null;
-  if (s.mode === 'daily') return s.daily_usd;
-  if (s.mode === 'off') return null;
-  return Number(process.env.CLAUDE_DAILY_BUDGET_USD) > 0 ? Number(process.env.CLAUDE_DAILY_BUDGET_USD) : null;
+// Trần ngày thường / Chủ nhật (USD, null = không giới hạn)
+const SUNDAYS_PER_30 = 30 / 7;
+const isSunday = (day) => new Date(`${day}T00:00:00Z`).getUTCDay() === 0; // day 'YYYY-MM-DD' giờ VN
+function capsOf(s = getSettings()) {
+  let weekday;
+  if (s.mode === 'monthly') {
+    if (!s.total_usd) return { weekday: null, sunday: null };
+    weekday = s.sunday_usd ? (s.total_usd - s.sunday_usd * SUNDAYS_PER_30) / (30 - SUNDAYS_PER_30) : s.total_usd / 30;
+  } else if (s.mode === 'daily') weekday = s.daily_usd;
+  else if (s.mode === 'off') return { weekday: null, sunday: null };
+  else {
+    const env = Number(process.env.CLAUDE_DAILY_BUDGET_USD) > 0 ? Number(process.env.CLAUDE_DAILY_BUDGET_USD) : null;
+    return { weekday: env, sunday: env };
+  }
+  if (weekday == null) return { weekday: null, sunday: null };
+  return { weekday: round4(Math.max(0, weekday)), sunday: round4(s.sunday_usd || Math.max(0, weekday)) };
+}
+// Trần của ngày `day` (mặc định hôm nay) hoặc null = không giới hạn
+function dailyCap(s = getSettings(), day = vnDay()) {
+  const c = capsOf(s);
+  return isSunday(day) ? c.sunday : c.weekday;
 }
 
 function spentOn(day) {
@@ -252,6 +274,7 @@ function report(days = 30) {
     settings: s,
     effective_mode: s.mode || (dailyCap(s) != null ? 'env' : 'off'),
     daily_cap: dailyCap(s),
+    caps: capsOf(s), // { weekday, sunday }
     today: t,
     last30_usd: last30,
     since_start_usd: sinceStart,
@@ -262,6 +285,6 @@ function report(days = 30) {
 }
 
 module.exports = {
-  recordSpend, recordSubmissions, today, report, getSettings, saveSettings, dailyCap, vnDay,
+  recordSpend, recordSubmissions, today, report, getSettings, saveSettings, dailyCap, capsOf, isSunday, vnDay,
   withGroupTicket, claimForCall, estimatePerSubmission,
 };

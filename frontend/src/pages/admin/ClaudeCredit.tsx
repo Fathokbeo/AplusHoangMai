@@ -11,7 +11,8 @@ type Day = {
   submissions: number | null; submission_usd: number | null;
 };
 type Report = {
-  settings: { mode: Mode | null; total_usd: number | null; daily_usd: number | null; start_day: string | null };
+  settings: { mode: Mode | null; total_usd: number | null; daily_usd: number | null; start_day: string | null; sunday_usd?: number | null };
+  caps?: { weekday: number | null; sunday: number | null };
   effective_mode: Mode | 'env';
   daily_cap: number | null;
   today: {
@@ -35,6 +36,9 @@ export default function ClaudeCredit({ hasKey = true }: { hasKey?: boolean }) {
   const [total, setTotal] = useState('');
   const [daily, setDaily] = useState('');
   const [start, setStart] = useState('');
+  // Chủ nhật đặt trần riêng (ngày chấm nhiều nhất), các ngày thường chia đều phần còn lại
+  const [sundayOn, setSundayOn] = useState(false);
+  const [sunday, setSunday] = useState('');
   const [saving, setSaving] = useState(false);
 
   const fill = (x: Report) => {
@@ -44,6 +48,8 @@ export default function ClaudeCredit({ hasKey = true }: { hasKey?: boolean }) {
     setTotal(s.total_usd != null ? String(s.total_usd) : '');
     setDaily(s.daily_usd != null ? String(s.daily_usd) : '');
     setStart(s.start_day || x.today.day);
+    setSundayOn(s.sunday_usd != null);
+    setSunday(s.sunday_usd != null ? String(s.sunday_usd) : '');
   };
   const load = () => api.get('/admin/claude-budget').then((res) => setR(res.data)).catch(() => {});
   useEffect(() => {
@@ -55,7 +61,7 @@ export default function ClaudeCredit({ hasKey = true }: { hasKey?: boolean }) {
   const save = async () => {
     setSaving(true);
     try {
-      const { data } = await api.put('/admin/claude-budget', { mode, total_usd: total, daily_usd: daily, start_day: start });
+      const { data } = await api.put('/admin/claude-budget', { mode, total_usd: total, daily_usd: daily, start_day: start, sunday_usd: sundayOn ? sunday : null });
       toast.success(data.message);
       fill(data.report);
     } catch (e: any) {
@@ -66,7 +72,13 @@ export default function ClaudeCredit({ hasKey = true }: { hasKey?: boolean }) {
   if (!r) return null;
   const cap = r.daily_cap;
   const pct = cap ? Math.min(100, (r.today.usd / cap) * 100) : 0;
-  const previewCap = mode === 'monthly' ? (Number(total) > 0 ? Number(total) / 30 : null) : mode === 'daily' ? (Number(daily) > 0 ? Number(daily) : null) : null;
+  const sun = sundayOn && Number(sunday) > 0 ? Number(sunday) : null;
+  const previewCap = mode === 'monthly'
+    ? (Number(total) > 0 ? (sun ? (Number(total) - sun * 30 / 7) / (30 - 30 / 7) : Number(total) / 30) : null)
+    : mode === 'daily' ? (Number(daily) > 0 ? Number(daily) : null) : null;
+  const fitsOf = (v: number) => Math.max(0, Math.floor(v / r.today.est_per_submission));
+  // Trần của 1 ngày trong lịch sử (Chủ nhật có thể khác ngày thường)
+  const capOfDay = (day: string) => (r.caps ? (new Date(`${day}T00:00:00Z`).getUTCDay() === 0 ? r.caps.sunday : r.caps.weekday) : cap);
 
   return (
     <div className="card" style={{ padding: '1rem', marginBottom: 16 }}>
@@ -139,12 +151,21 @@ export default function ClaudeCredit({ hasKey = true }: { hasKey?: boolean }) {
           <input type="radio" checked={mode === 'off'} onChange={() => setMode('off')} />
           Không giới hạn
         </label>
+        {mode !== 'off' && (
+          <label style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 2, paddingTop: 6, borderTop: '1px dashed #EEE' }}>
+            <input type="checkbox" checked={sundayOn} onChange={(e) => setSundayOn(e.target.checked)} />
+            Chủ nhật đặt riêng: tối đa
+            <input className="input" style={{ width: 110 }} type="number" min="0" step="0.01" placeholder="USD" value={sunday} disabled={!sundayOn} onChange={(e) => setSunday(e.target.value)} />
+            USD{mode === 'monthly' ? ' — các ngày thường chia đều phần còn lại' : ' — các ngày thường theo mức ở trên'}
+          </label>
+        )}
       </div>
       <div style={{ display: 'flex', alignItems: 'center', gap: 10, marginTop: 8, flexWrap: 'wrap' }}>
         <button className="btn btn-primary btn-sm" onClick={save} disabled={saving}><Save size={14} /> {saving ? 'Đang lưu...' : 'Lưu'}</button>
         <span style={{ fontSize: '0.78rem', color: '#666' }}>
           {mode === 'off' ? 'Claude chấm không giới hạn khi Gemini hết lượt.'
-            : previewCap ? `Trần mỗi ngày: ${usd(previewCap)} ≈ ${Math.floor(previewCap / r.today.est_per_submission)} bài. Chỉ nhận nhóm bài còn đủ tiền chấm trọn; không đủ → chờ Gemini / ngày mai.`
+            : previewCap != null && previewCap <= 0 ? 'Trần Chủ nhật quá lớn so với tổng credit — ngày thường không còn tiền.'
+            : previewCap ? `${sun ? `Ngày thường: ${usd(previewCap)} ≈ ${fitsOf(previewCap)} bài · Chủ nhật: ${usd(sun)} ≈ ${fitsOf(sun)} bài` : `Trần mỗi ngày: ${usd(previewCap)} ≈ ${fitsOf(previewCap)} bài`}. Chỉ nhận nhóm bài còn đủ tiền chấm trọn; không đủ → chờ Gemini / ngày mai.`
             : 'Nhập số USD.'}
         </span>
       </div>
@@ -160,7 +181,7 @@ export default function ClaudeCredit({ hasKey = true }: { hasKey?: boolean }) {
               {r.history.map((d) => (
                 <tr key={d.day}>
                   <td>{dmy(d.day)}</td>
-                  <td style={{ fontWeight: 600, color: cap != null && d.usd >= cap ? '#C62828' : undefined }}>{usd(d.usd)}</td>
+                  <td style={{ fontWeight: 600, color: capOfDay(d.day) != null && d.usd >= (capOfDay(d.day) as number) ? '#C62828' : undefined }}>{usd(d.usd)}</td>
                   <td>{d.submissions || 0}</td>
                   <td>{d.submissions ? usd((d.submission_usd || 0) / d.submissions) : '—'}</td>
                   <td>{d.calls}</td>
