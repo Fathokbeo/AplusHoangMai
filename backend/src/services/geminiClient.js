@@ -129,6 +129,15 @@ function parseResponse(model, body) {
   return { json, model, usage: body.usageMetadata || {} };
 }
 
+// Đếm mọi lượt THẬT SỰ gửi tới Google (cả lượt lỗi — Google vẫn trừ lượt). Đếm lỗi thì bỏ qua, không ảnh hưởng lượt gọi.
+const geminiUsage = require('./geminiUsage');
+function countCall(key, model, errOrOutcome) {
+  try {
+    const outcome = typeof errOrOutcome === 'string' ? errOrOutcome : geminiUsage.classify(errOrOutcome);
+    geminiUsage.record(key, model, outcome);
+  } catch { /* bỏ qua */ }
+}
+
 // Gọi 1 lần với 1 key cụ thể.
 async function generateOnce(model, parts, opts = {}, key = null) {
   const k = key || (geminiKeys()[0] || {}).key;
@@ -142,10 +151,24 @@ async function generateOnce(model, parts, opts = {}, key = null) {
   } catch (e) {
     const err = new Error(`${model}: ${e.message}`);
     err.retryable = true;
+    countCall(k, model, err);
     throw err;
   }
-  if (!res.ok || res.body.error) throw apiError(model, res.status, res.body);
-  return parseResponse(model, res.body);
+  if (!res.ok || res.body.error) {
+    const err = apiError(model, res.status, res.body);
+    countCall(k, model, err);
+    throw err;
+  }
+  let out;
+  try {
+    out = parseResponse(model, res.body);
+  } catch (e) {
+    // Google trả 200 nhưng nội dung rỗng / JSON hỏng / bị cắt cụt → vẫn mất lượt
+    countCall(k, model, 'bad_output');
+    throw e;
+  }
+  countCall(k, model, 'ok');
+  return out;
 }
 
 // Key sai / hết hạn / project chưa bật Gemini API → bỏ key đó, dùng key khác (không phải lỗi của model).
@@ -453,9 +476,11 @@ async function runBatch(model, requests, key, { maxWaitMs, label = 'cham-bai' } 
     },
   });
   if (Buffer.byteLength(body) > BATCH_MAX_BYTES) { const e = new Error('lô quá lớn'); e.fallback = true; throw e; }
-  const created = await postJson(`${API}/${model}:batchGenerateContent`, key, body, 120_000);
+  const created = await postJson(`${API}/${model}:batchGenerateContent`, key, body, 120_000)
+    .catch((e) => { countCall(key, model, e); throw e; });
   if (!created.ok || created.body.error) {
     const err = apiError(model, created.status, created.body);
+    countCall(key, model, err);
     if (created.status === 429 || isQuotaError(err)) { keys.markLimited(key, model, err.retryDelaySec, err.message); err.nextKey = true; throw err; }
     // Key chưa bật thanh toán / không hỗ trợ batch → đánh dấu RIÊNG key này 6 tiếng, thử key khác
     if (created.status === 400 || created.status === 403 || /FAILED_PRECONDITION|PERMISSION/i.test(String(err.message))) {
@@ -466,6 +491,7 @@ async function runBatch(model, requests, key, { maxWaitMs, label = 'cham-bai' } 
     throw err;
   }
   const name = created.body.name || (created.body.metadata && created.body.metadata.name);
+  countCall(key, model, 'ok'); // lượt tạo lô (kết quả từng yêu cầu trong lô không đếm riêng)
   if (!name) { const e = new Error('không có tên lô'); e.fallback = true; throw e; }
   console.log(`[gemini] Đã gửi lô ${name} (${model}, key ${keys.mask(key)}, ${requests.length} yêu cầu) — chờ kết quả`);
 

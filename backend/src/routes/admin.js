@@ -331,12 +331,24 @@ router.get('/ai-keys', (req, res) => {
   const inactive = db.prepare('SELECT id, api_key, label, created_at FROM ai_keys WHERE active=0 ORDER BY id').all()
     .map((r) => ({ id: r.id, source: 'db', label: r.label || '', masked: aiKeys.mask(r.api_key), active: false, models: [], calls: 0 }));
   const byId = new Map(rows.map((r) => [r.id, r]));
+  // Lượt gọi Gemini hôm nay (ngày lượt của Google) — cả thành công lẫn từng loại lỗi. statusList và allKeys
+  // cùng thứ tự → băm key thật theo vị trí để ghép (không trả key thật ra ngoài)
+  const geminiUsage = require('../services/geminiUsage');
+  const usage = geminiUsage.stats();
+  const all = aiKeys.allKeys();
+  const todayOf = (s, i) => {
+    if (s.provider !== 'gemini') return undefined;
+    const k = all[i] && all[i].key && aiKeys.mask(all[i].key) === s.masked ? all[i]
+      : all.find((x) => (s.id ? x.id === s.id : aiKeys.mask(x.key) === s.masked));
+    return (k && usage.keys[geminiUsage.keyId(k.key)]) || null;
+  };
   res.json({
     models,
     strong: strongModels(),
     fallback: fallbackModels(),
+    usage,
     keys: [
-      ...status.map((s) => ({ ...s, active: true, created_at: s.id ? (byId.get(s.id) || {}).created_at : null })),
+      ...status.map((s, i) => ({ ...s, active: true, created_at: s.id ? (byId.get(s.id) || {}).created_at : null, today: todayOf(s, i) })),
       ...inactive,
     ],
   });

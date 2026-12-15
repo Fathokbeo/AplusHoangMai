@@ -12,7 +12,19 @@ type KeyRow = {
   id: number | null; source: 'db' | 'env'; provider?: 'gemini' | 'claude'; label: string; masked: string; active: boolean; calls: number;
   last_ok?: number | null; bad?: { until: number; reason: string } | null; models: ModelState[];
   last_error?: { at: number; model: string | null; message: string } | null;
+  today?: UsageCounts | null; // lượt gọi Gemini hôm nay (ngày lượt của Google) của key này
 };
+
+// Đếm MỌI lượt gọi Gemini (cả lượt lỗi — Google vẫn trừ lượt) theo ngày lượt (reset nửa đêm giờ Thái Bình Dương ≈ 15h VN)
+type Outcome = 'ok' | 'quota_day' | 'quota_minute' | 'overloaded' | 'timeout' | 'bad_output' | 'key_error' | 'other';
+type UsageCounts = { calls: number } & Record<Outcome, number>;
+type Usage = { day: string; total: UsageCounts; models: Record<string, UsageCounts> };
+const ERROR_LABELS: [Outcome, string][] = [
+  ['quota_day', 'hết lượt ngày'], ['quota_minute', 'chạm giới hạn/phút'], ['overloaded', 'quá tải'], ['timeout', 'quá giờ'],
+  ['bad_output', 'trả kết quả hỏng/cắt cụt'], ['key_error', 'key lỗi'], ['other', 'lỗi khác'],
+];
+const errorsOf = (c: UsageCounts) => (c.calls || 0) - (c.ok || 0);
+const errorDetail = (c: UsageCounts) => ERROR_LABELS.filter(([k]) => c[k] > 0).map(([k, l]) => `${l}: ${c[k]}`).join(', ');
 
 const isClaude = (m: string) => m.startsWith('claude-');
 const hhmm = (t: number) => new Date(t).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
@@ -32,7 +44,7 @@ function keyStatus(k: KeyRow, strong: string[]) {
 }
 
 export default function AiKeys() {
-  const [data, setData] = useState<{ models: string[]; strong?: string[]; fallback?: string[]; keys: KeyRow[] } | null>(null);
+  const [data, setData] = useState<{ models: string[]; strong?: string[]; fallback?: string[]; keys: KeyRow[]; usage?: Usage } | null>(null);
   const [text, setText] = useState('');
   const [label, setLabel] = useState('');
   const [saving, setSaving] = useState(false);
@@ -107,6 +119,7 @@ export default function AiKeys() {
   const claudeList = strongAll.filter(isClaude);
   const fallback = data?.fallback || [];
   const keys = data?.keys || [];
+  const usage = data?.usage;
   // Key còn ít nhất 1 model MẠNH dùng được
   const ready = keys.filter((k) => k.active && !k.bad && k.models.some((m) => strong.includes(m.model) && !m.until)).length;
 
@@ -118,6 +131,46 @@ export default function AiKeys() {
           <ShieldCheck size={14} /> {testing ? 'Đang kiểm tra...' : 'Kiểm tra tất cả key'}
         </button>
       </div>
+
+      {usage && (
+        <div className="card" style={{ padding: '1rem', marginBottom: 16, fontSize: '0.85rem', color: '#555', lineHeight: 1.6 }}>
+          <div style={{ fontWeight: 700, marginBottom: 6, color: '#333' }}>
+            Lượt gọi Gemini hôm nay <span style={{ fontWeight: 400, fontSize: '0.78rem', color: '#888' }}>(ngày lượt {usage.day}, reset ≈15h)</span>
+          </div>
+          <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
+            <span className="badge badge-purple">Tổng: {usage.total.calls} lượt</span>
+            <span className="badge badge-green">Thành công: {usage.total.ok}</span>
+            {ERROR_LABELS.filter(([k]) => usage.total[k] > 0).map(([k, l]) => (
+              <span key={k} className={`badge ${k === 'quota_day' || k === 'key_error' ? 'badge-red' : 'badge-orange'}`}>{l}: {usage.total[k]}</span>
+            ))}
+            {usage.total.calls > 0 && (
+              <span style={{ fontSize: '0.78rem', color: errorsOf(usage.total) ? '#C62828' : '#2E7D32' }}>
+                — {Math.round((errorsOf(usage.total) / usage.total.calls) * 100)}% lượt lỗi (Google vẫn trừ lượt)
+              </span>
+            )}
+          </div>
+          {Object.keys(usage.models).length > 0 && (
+            <table style={{ marginTop: 8, fontSize: '0.78rem', borderCollapse: 'collapse' }}>
+              <thead>
+                <tr style={{ color: '#888' }}>
+                  <th style={{ textAlign: 'left', padding: '2px 12px 2px 0' }}>Model</th>
+                  <th style={{ textAlign: 'right', padding: '2px 12px 2px 0' }}>Lượt</th>
+                  <th style={{ textAlign: 'right', padding: '2px 0' }}>Thành công</th>
+                </tr>
+              </thead>
+              <tbody>
+                {Object.entries(usage.models).sort((a, b) => b[1].calls - a[1].calls).map(([m, c]) => (
+                  <tr key={m} title={errorDetail(c) || 'Không có lỗi'}>
+                    <td style={{ padding: '2px 12px 2px 0' }}><code>{m}</code></td>
+                    <td style={{ textAlign: 'right', padding: '2px 12px 2px 0' }}>{c.calls}</td>
+                    <td style={{ textAlign: 'right', padding: '2px 0', color: c.ok < c.calls ? '#E65100' : '#2E7D32' }}>{c.ok}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
 
       <div className="card" style={{ padding: '1rem', marginBottom: 16, fontSize: '0.85rem', color: '#555', lineHeight: 1.6 }}>
         Thêm được nhiều API key Gemini và Claude. Thứ tự dùng khi chấm: model mạnh nhất được thử với <strong>tất cả</strong> các key,
@@ -189,6 +242,12 @@ export default function AiKeys() {
                     <div style={{ fontSize: '0.74rem', color: '#999' }}>
                       {k.label || (k.source === 'env' ? 'Biến môi trường (.env / Render)' : 'Không ghi chú')}
                     </div>
+                    {k.provider !== 'claude' && k.active && (
+                      <div style={{ fontSize: '0.72rem', color: '#777' }} title={k.today ? (errorDetail(k.today) || 'Không có lỗi') : 'Chưa gọi lượt nào hôm nay'}>
+                        Hôm nay: {k.today?.calls || 0} lượt · {k.today?.ok || 0} thành công ·{' '}
+                        <span style={{ color: k.today && errorsOf(k.today) ? '#C62828' : undefined }}>{k.today ? errorsOf(k.today) : 0} lỗi</span>
+                      </div>
+                    )}
                   </td>
                   <td>
                     <span className={`badge ${st.cls}`} style={{ whiteSpace: 'nowrap' }}>{st.text}</span>
