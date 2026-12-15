@@ -156,7 +156,7 @@ cc.generateClaude = async (model, parts, opts, key) => {
   const rubric = await aiGrading.generateFeedbackRubric(__filename);
   assert.strictEqual(rubric.overview, 'phương trình bậc hai');
   assert.deepStrictEqual(log.map((x) => [x.model, x.effort]), [
-    ['claude-sonnet-5-5', 'high'],
+    ['claude-sonnet-5-5', 'medium'],
     ['claude-haiku-5-5', 'medium'],
     ['claude-opus-5-5', 'high'],
     ['claude-haiku-5-5', 'low'],
@@ -171,7 +171,7 @@ cc.generateClaude = async (model, parts, opts, key) => {
   gradingResponses[1] = gradingResponses[0]; // khớp điểm → không cần đối chiếu
   await aiGrading.gradeGroup(common, [{ files: [], studentAnswers: { multiple_choice: ['A'] } }]);
   assert.deepStrictEqual(log.map((x) => [x.model, x.effort]), [
-    ['claude-sonnet-5-5', 'high'],
+    ['claude-sonnet-5-5', 'medium'],
     ['claude-sonnet-5-5', 'medium'],
   ]);
   claudeRoles.saveSettings({ models: { grade2: 'claude-haiku-5-5' } }); // trả lại mặc định

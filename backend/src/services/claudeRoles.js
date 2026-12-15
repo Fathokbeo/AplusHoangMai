@@ -10,7 +10,8 @@ const MODEL_OPTIONS = [
 ];
 
 const ROLES = {
-  grade1: { label: 'Chấm lần 1', default: 'claude-sonnet-5-5', effort: 'high' },
+  // effort 'medium' (15/12/2026): phần suy nghĩ chiếm ~60% tiền lượt chấm 1; ý lệch vẫn có lượt phân xử (effort high)
+  grade1: { label: 'Chấm lần 1', default: 'claude-sonnet-5-5', effort: 'medium' },
   grade2: { label: 'Chấm lần 2 (độc lập)', default: 'claude-haiku-5-5', effort: 'medium' },
   review: { label: 'Phân xử ý lệch', default: 'claude-opus-5-5', effort: 'high' },
   light: { label: 'Việc nhỏ (đọc đáp án)', default: 'claude-haiku-5-5', effort: 'low' },
