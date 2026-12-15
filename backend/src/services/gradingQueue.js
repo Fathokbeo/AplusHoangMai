@@ -289,6 +289,37 @@ function dueToday(dueDate, t = Date.now()) {
   const d = dueDate ? Date.parse(dueDate) : NaN;
   return Number.isFinite(d) && vnNow(d).date === vnNow(t).date;
 }
+
+// ── HẠN CẦN CÓ ĐIỂM (16/12/2026) ─────────────────────────────────────────────────────────────────
+// Giáo viên có thể không đặt hạn nộp, hoặc đặt hạn rất xa so với hôm cần nhận xét → vẫn phải có điểm trong khoảng
+// 1 tuần kể từ hôm giao: MỤC TIÊU = cùng thứ tuần sau (giao T2 → T2 tuần sau), CHẬM NHẤT = hết Chủ nhật tuần sau.
+// Có hạn nộp sớm hơn mục tiêu → lấy hạn nộp. Bài chờ chấm xếp theo hạn này (gấp trước), nên khi thiếu lượt AI /
+// hết ngân sách Claude thì bài sắp quá hạn được chấm trước, bài mới giao chờ sau.
+// created_at trong DB là giờ UTC dạng "YYYY-MM-DD HH:MM:SS" (CURRENT_TIMESTAMP) → đọc rõ là UTC.
+function parseDbTime(v) {
+  if (!v) return NaN;
+  const s = String(v).trim();
+  if (/^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2}(\.\d+)?)?$/.test(s)) return Date.parse(`${s.replace(' ', 'T')}Z`);
+  return Date.parse(s);
+}
+function gradeDeadlines(createdAt, dueDate) {
+  const c = parseDbTime(createdAt);
+  const due = dueDate ? Date.parse(dueDate) : NaN;
+  if (!Number.isFinite(c)) return { target: Number.isFinite(due) ? due : Infinity, latest: Number.isFinite(due) ? due : Infinity };
+  const day0 = vnDayStart(c);
+  const wd = new Date(day0 + VN_OFFSET_MS).getUTCDay(); // 0 = Chủ nhật (giờ VN)
+  const target = day0 + 7 * DAY_MS + 18 * 3600_000;                 // 18:00 cùng thứ tuần sau (trước giờ học tối)
+  const latest = day0 + ((wd === 0 ? 7 : 14 - wd) + 1) * DAY_MS - 1; // 23:59:59 Chủ nhật tuần sau
+  return {
+    target: Number.isFinite(due) ? Math.min(due, target) : target,
+    latest: Number.isFinite(due) ? Math.min(due, latest) : latest,
+  };
+}
+// Bài cần có điểm trước: ưu tiên = (đã có điểm, chờ chấm lại → cuối) → giáo viên nộp hộ → hạn cần có điểm sớm hơn → nộp sớm hơn
+function byGradingPriority(a, b) {
+  return (a.regrade - b.regrade) || (a.byStudent - b.byStudent) || (a.target - b.target)
+    || String(a.submitted_at || '').localeCompare(String(b.submitted_at || '')) || (a.id - b.id);
+}
 // ── Mốc chấm gom. Việt Nam luôn UTC+7 (không đổi giờ) → tính thẳng bằng ms, không cần Intl.
 const VN_OFFSET_MS = 7 * 3600_000;
 const DAY_MS = 24 * 3600_000;
@@ -717,10 +748,19 @@ async function runScheduledGrading({ homeworkId = null, reason = '', realtime = 
     const claimStmt = db.prepare(`UPDATE ${K.table} SET grading_status='grading' WHERE id=? AND grading_status='scheduled'`);
     const seen = new Set(); // bài đã nhận trong đợt này (bài chấm hỏng quay về 'scheduled' không bị nhận lại ngay)
     // Nhận bài + phân tích + chia nhóm. Bài CHƯA có điểm trước (bài đã có điểm đang chờ chấm lại — vd. từng chấm bằng
-    // model bị cấm — để cuối), trong đó bài giáo viên nộp hộ trước (giáo viên đang chờ), rồi tới bài nộp sớm hơn
+    // model bị cấm — để cuối), trong đó bài giáo viên nộp hộ trước (giáo viên đang chờ), rồi tới bài có HẠN CẦN CÓ
+    // ĐIỂM sớm hơn (gradeDeadlines: ≤ 1 tuần từ hôm giao / hạn nộp), rồi bài nộp sớm hơn
     const takeChunks = async (first) => {
-      const ids = db.prepare(`SELECT s.id FROM submissions s WHERE s.grading_status='scheduled'${homeworkId ? ' AND s.homework_id=?' : ''} ORDER BY (s.graded_at IS NOT NULL), (s.submitted_by IS NULL), s.submitted_at${homeworkId ? '' : ' LIMIT ?'}`)
-        .all(...(homeworkId ? [homeworkId] : [runBatchMax() + seen.size])).map((r) => r.id).filter((id) => !seen.has(id)).slice(0, homeworkId ? undefined : runBatchMax());
+      const ids = db.prepare(`SELECT s.id, s.submitted_at, (s.graded_at IS NOT NULL) AS regrade, (s.submitted_by IS NULL) AS byStudent,
+          h.created_at, h.due_date
+        FROM submissions s LEFT JOIN homework h ON h.id = s.homework_id
+        WHERE s.grading_status='scheduled'${homeworkId ? ' AND s.homework_id=?' : ''}`)
+        .all(...(homeworkId ? [homeworkId] : []))
+        .filter((r) => !seen.has(r.id))
+        .map((r) => ({ ...r, target: gradeDeadlines(r.created_at, r.due_date).target }))
+        .sort(byGradingPriority)
+        .map((r) => r.id)
+        .slice(0, homeworkId ? undefined : runBatchMax());
       const got = ids.filter((id) => {
         if (claimStmt.run(id).changes !== 1) return false;
         seen.add(id);
@@ -896,14 +936,19 @@ async function scheduleTick() {
       }
     }
     if (scheduleMode() !== 'daily') return;
-    // 1) Giờ hoạt động của trung tâm: bài đến hạn HÔM NAY còn chờ → chấm luôn (ưu tiên, gọi nhanh)
+    // 1) Giờ hoạt động của trung tâm: bài đến hạn nộp HÔM NAY, hoặc tới / quá HẠN CẦN CÓ ĐIỂM (giao đã ~1 tuần, kể cả
+    //    bài không đặt hạn nộp) mà còn bài chờ → chấm luôn (ưu tiên, gọi nhanh)
     if (inCenterHours(now)) {
-      db.prepare(`SELECT DISTINCT h.id, h.due_date FROM homework h JOIN submissions s ON s.homework_id=h.id
-        WHERE s.grading_status='scheduled' AND h.due_date IS NOT NULL`).all()
-        .filter((r) => dueToday(r.due_date, now) && !soonRuns.has(r.id) && !isRunning(`hw:${r.id}`) && now - (centerLaunched.get(r.id) || 0) > centerMaxWaitMs())
+      const endToday = vnDayStart(now) + DAY_MS;
+      db.prepare(`SELECT DISTINCT h.id, h.due_date, h.created_at FROM homework h JOIN submissions s ON s.homework_id=h.id
+        WHERE s.grading_status='scheduled'`).all()
+        .map((r) => ({ ...r, target: gradeDeadlines(r.created_at, r.due_date).target }))
+        .filter((r) => (dueToday(r.due_date, now) || r.target < endToday)
+          && !soonRuns.has(r.id) && !isRunning(`hw:${r.id}`) && now - (centerLaunched.get(r.id) || 0) > centerMaxWaitMs())
         .forEach((r) => {
           centerLaunched.set(r.id, now);
-          queueSoon(r.id, centerDelayMs(), { realtime: true, reason: `giờ trung tâm — bài #${r.id} đến hạn hôm nay`, maxWaitMs: centerMaxWaitMs() });
+          const why = dueToday(r.due_date, now) ? 'đến hạn hôm nay' : r.target < now ? 'đã quá 1 tuần từ hôm giao' : 'tròn 1 tuần từ hôm giao';
+          queueSoon(r.id, centerDelayMs(), { realtime: true, reason: `giờ trung tâm — bài #${r.id} ${why}`, maxWaitMs: centerMaxWaitMs() });
         });
     }
     // 2) Mốc chấm (mọi ngày 18:00–22:00 mỗi 15 phút, T2–T7 18:20, Chủ nhật mỗi 30 phút): mốc gần nhất đã qua mà chưa chạy → chấm (chạy bù nếu server
@@ -1057,4 +1102,4 @@ const gradeOne = (submissionId, opts) => gradeRecord('hw', submissionId, opts);
 // Chấm 1 bài làm thi thử
 const gradeMock = (attemptId, opts) => gradeRecord('mock', attemptId, opts);
 
-module.exports = { enqueue, rescoreAfterKeyEdit, gradeOne, gradeMock, startGradingWorker, runScheduledGrading, nextGradingAt, scheduleMode, queueRegrade, soonAt, inCenterHours, dueToday, _scheduleTick: scheduleTick, splitEven, _slots: { lastSlotAt, nextSlotAt } };
+module.exports = { enqueue, rescoreAfterKeyEdit, gradeOne, gradeMock, startGradingWorker, runScheduledGrading, nextGradingAt, scheduleMode, queueRegrade, soonAt, inCenterHours, dueToday, _scheduleTick: scheduleTick, splitEven, gradeDeadlines, byGradingPriority, _slots: { lastSlotAt, nextSlotAt } };
