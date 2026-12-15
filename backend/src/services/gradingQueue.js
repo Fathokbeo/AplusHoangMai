@@ -238,6 +238,24 @@ function vnNow(t = Date.now()) {
   return { date: `${parts.year}-${parts.month}-${parts.day}`, minutes: Number(parts.hour) * 60 + Number(parts.minute), weekday };
 }
 
+// Chia danh sách thành các nhóm tối đa n phần tử, số nhóm ít nhất có thể, cỡ nhóm đều nhau (7, n=3 → 3,2,2).
+function splitEven(list, n) {
+  const size = Math.max(1, Math.floor(Number(n) || 1));
+  if (!list.length) return [];
+  const k = Math.ceil(list.length / size);
+  const base = Math.floor(list.length / k);
+  let extra = list.length % k;
+  const out = [];
+  let i = 0;
+  for (let g = 0; g < k; g++) {
+    const len = base + (extra > 0 ? 1 : 0);
+    if (extra > 0) extra -= 1;
+    out.push(list.slice(i, i + len));
+    i += len;
+  }
+  return out;
+}
+
 // ── GIỜ HOẠT ĐỘNG CỦA TRUNG TÂM: bài của bài tập ĐẾN HẠN HÔM NAY được chấm gom NGAY (gom các bài nộp sát nhau
 //    ~1 phút), gọi thường cho nhanh — để có kết quả ngay sau buổi học. Mặc định:
 //      • Thứ 2 – Thứ 7: 18:30–21:30   (GRADING_CENTER_DAYS="1-6", GRADING_CENTER_HOURS="18:30-21:30")
@@ -737,13 +755,15 @@ async function runScheduledGrading({ homeworkId = null, reason = '', realtime = 
         groups.get(key).push(it);
       });
       const out = [];
-      // Số bài mỗi lượt gọi:
-      //  • đợt ƯU TIÊN: chia đều số bài cho số chỗ đang có → nhiều key thì mỗi lượt ít bài (có thể 1 bài/lượt),
-      //    ít key thì gộp nhiều hơn; tối đa GRADING_FAST_GROUP_MAX (mặc định 3 — mức đã đo vẫn chấm chuẩn);
-      //  • đợt THƯỜNG (gọi Batch, khi có): giữ GRADING_GROUP_SIZE (mặc định 3) để tiết kiệm lượt gọi.
+      // Số bài mỗi lượt gọi: gom ĐỦ tối đa N em cùng bài tập mỗi lượt (mỗi đợt chấm tốn 3 lượt gọi dù 1 hay 3 em →
+      // gom đủ thì lượt Gemini miễn phí chấm được nhiều bài hơn, ít bài phải sang Claude). Trước 16/12/2026 đợt ƯU TIÊN
+      // chia nhỏ theo số key (nhiều lượt chỉ 1 em) cho nhanh → hao lượt. KHÔNG chờ gom: bài nào đang chờ đều chấm
+      // ngay trong đợt này, số dư chia đều (7 em → 3 + 2 + 2; còn 1 em → 1 lượt 1 em).
+      //  • đợt ƯU TIÊN: tối đa GRADING_FAST_GROUP_MAX (mặc định 3 — mức đã đo vẫn chấm chuẩn);
+      //  • đợt THƯỜNG: GRADING_GROUP_SIZE (mặc định 3).
       const fastMax = Math.max(1, Math.min(5, Number(process.env.GRADING_FAST_GROUP_MAX) || 3));
-      const n = fast ? Math.max(1, Math.min(fastMax, Math.ceil(items.length / slots))) : groupSize();
-      groups.forEach((list) => { for (let i = 0; i < list.length; i += n) out.push(list.slice(i, i + n)); });
+      const n = fast ? fastMax : groupSize();
+      groups.forEach((list) => out.push(...splitEven(list, n)));
       console.log(`[grading-queue] Chia ${items.length} bài → ${out.length} lượt gọi × ≤${n} bài, ${usable} key còn lượt${fast ? ' (ưu tiên)' : ''}`);
       return out;
     };
@@ -1037,4 +1057,4 @@ const gradeOne = (submissionId, opts) => gradeRecord('hw', submissionId, opts);
 // Chấm 1 bài làm thi thử
 const gradeMock = (attemptId, opts) => gradeRecord('mock', attemptId, opts);
 
-module.exports = { enqueue, rescoreAfterKeyEdit, gradeOne, gradeMock, startGradingWorker, runScheduledGrading, nextGradingAt, scheduleMode, queueRegrade, soonAt, inCenterHours, dueToday, _scheduleTick: scheduleTick, _slots: { lastSlotAt, nextSlotAt } };
+module.exports = { enqueue, rescoreAfterKeyEdit, gradeOne, gradeMock, startGradingWorker, runScheduledGrading, nextGradingAt, scheduleMode, queueRegrade, soonAt, inCenterHours, dueToday, _scheduleTick: scheduleTick, splitEven, _slots: { lastSlotAt, nextSlotAt } };
