@@ -943,6 +943,66 @@ async function renderGradedPages(pages, final, opts = {}) {
   return out;
 }
 
+// Đo HƯỚNG DÒNG CHỮ của 1 trang (không gọi AI): dòng chữ + dòng kẻ vở tạo các dải mực song song → hình chiếu số
+// điểm mực theo HÀNG dao động mạnh khi dòng nằm ngang, theo CỘT khi dòng nằm dọc. Dùng để bắt trang CHỤP NGANG
+// TRONG KHUNG DỌC (khung ảnh đứng nhưng vở xoay 90°) mà AI chấm vẫn trả 0° — khung ảnh không cho biết gì.
+// Trả về 'horizontal' | 'vertical' | null (không rõ).
+async function textLineDirection(page, { maxEdge = 480, ratio = 1.35 } = {}) {
+  const img = await loadImage(page.jpeg);
+  const k = Math.min(1, maxEdge / Math.max(img.width, img.height));
+  const W = Math.max(8, Math.round(img.width * k)), H = Math.max(8, Math.round(img.height * k));
+  const c = createCanvas(W, H);
+  c.getContext('2d').drawImage(img, 0, 0, W, H);
+  const px = c.getContext('2d').getImageData(0, 0, W, H).data;
+  c.width = 1;
+  const gray = new Float32Array(W * H);
+  for (let i = 0; i < W * H; i++) gray[i] = 0.299 * px[i * 4] + 0.587 * px[i * 4 + 1] + 0.114 * px[i * 4 + 2];
+  // Ảnh tích phân → trung bình cục bộ (cửa sổ ~1/24 cạnh) → điểm "mực" = tối hơn nền xung quanh (chịu được bóng đổ)
+  const I = new Float64Array((W + 1) * (H + 1));
+  for (let y = 0; y < H; y++) {
+    let row = 0;
+    for (let x = 0; x < W; x++) { row += gray[y * W + x]; I[(y + 1) * (W + 1) + x + 1] = I[y * (W + 1) + x + 1] + row; }
+  }
+  const r = Math.max(4, Math.round(Math.max(W, H) / 48));
+  // Bỏ viền 10% (mép vở, ngón tay, nền bàn) — chỉ đo phần giữa trang
+  const x0 = Math.round(W * 0.1), x1 = Math.round(W * 0.9), y0 = Math.round(H * 0.1), y1 = Math.round(H * 0.9);
+  const xs = [], ys = [];
+  for (let y = y0; y < y1; y++) {
+    const ya = Math.max(0, y - r), yb = Math.min(H, y + r + 1);
+    for (let x = x0; x < x1; x++) {
+      const xa = Math.max(0, x - r), xb = Math.min(W, x + r + 1);
+      const sum = I[yb * (W + 1) + xb] - I[ya * (W + 1) + xb] - I[yb * (W + 1) + xa] + I[ya * (W + 1) + xa];
+      const mean = sum / ((yb - ya) * (xb - xa));
+      if (gray[y * W + x] < mean - 10) { xs.push(x); ys.push(y); }
+    }
+  }
+  if (xs.length < (x1 - x0) * (y1 - y0) * 0.004) return null; // trang gần như trắng
+  // Độ dao động của hình chiếu (làm mượt nhẹ): tổng |chênh lệch giữa 2 vị trí cách nhau 2px| / tổng mực.
+  // Ảnh chụp hay nghiêng vài độ → chiếu theo vài góc nghiêng (±7°), lấy góc dao động mạnh nhất.
+  const osc = (arr) => {
+    const n = arr.length, sm = new Float64Array(n);
+    for (let i = 0; i < n; i++) sm[i] = ((arr[i - 1] || 0) + arr[i] + (arr[i + 1] || 0)) / 3;
+    let d = 0, tot = 0;
+    for (let i = 0; i < n; i++) { tot += sm[i]; if (i >= 2) d += Math.abs(sm[i] - sm[i - 2]); }
+    return tot > 0 ? d / tot : 0;
+  };
+  const SKEWS = [-0.12, -0.08, -0.04, 0, 0.04, 0.08, 0.12];
+  const best = (along, across, len) => Math.max(...SKEWS.map((sk) => {
+    const off = Math.ceil(Math.abs(sk) * len) + 1;
+    const hist = new Float64Array(len + 2 * off);
+    for (let i = 0; i < along.length; i++) {
+      const b = Math.round(along[i] - sk * across[i]) + off;
+      if (b >= 0 && b < hist.length) hist[b]++;
+    }
+    return osc(hist);
+  }));
+  const hRow = best(ys, xs, Math.max(W, H)); // dòng nằm ngang → chiếu theo hàng dao động mạnh
+  const hCol = best(xs, ys, Math.max(W, H));
+  if (hRow > hCol * ratio) return 'horizontal';
+  if (hCol > hRow * ratio) return 'vertical';
+  return null;
+}
+
 // Ảnh NHỎ của 1 trang sau khi xoay `deg` độ (để AI nhẹ kiểm tra chữ có đứng thẳng không) — JPEG cạnh dài ≤ maxEdge.
 async function orientationPreview(page, deg, maxEdge = 768) {
   const img = await loadImage(page.jpeg);
@@ -1015,4 +1075,4 @@ module.exports = {
   renderGradedPages: (...args) => withImageSlot(() => renderGradedPages(...args)),
   orientationPreview: (...args) => withImageSlot(() => orientationPreview(...args)),
   previewsFromFiles: (...args) => withImageSlot(() => previewsFromFiles(...args)),
-  removeGradedFiles, gradedPagesForStudent, boxToRect, rotateBox, findSpot, GRADED_DIR };
+  removeGradedFiles, gradedPagesForStudent, boxToRect, rotateBox, findSpot, GRADED_DIR, textLineDirection };

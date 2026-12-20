@@ -335,11 +335,12 @@ function recordAndCompare(db, { submissionId, homeworkId, studentId, fingerprint
   return out;
 }
 
-function flagsForHomework(db, homeworkId) {
+// includeDismissed: lấy cả cặp giáo viên đã bấm "Không phải chép" (giao diện vẫn hiện, ghi "Đã xác nhận không chép bài")
+function flagsForHomework(db, homeworkId, { includeDismissed = false } = {}) {
   ensureTables(db);
   return db.prepare(`SELECT f.*, ua.full_name name_a, ub.full_name name_b FROM copy_flags f
     LEFT JOIN users ua ON ua.id=f.student_a LEFT JOIN users ub ON ub.id=f.student_b
-    WHERE f.homework_id=? AND f.dismissed=0 ORDER BY f.score DESC, f.id ASC`).all(Number(homeworkId))
+    WHERE f.homework_id=? ${includeDismissed ? '' : 'AND f.dismissed=0'} ORDER BY f.dismissed ASC, f.score DESC, f.id ASC`).all(Number(homeworkId))
     .map((f) => ({ ...f, reasons: parseReasons(f.reasons), certain: !!f.certain, ai_verdict: f.ai_verdict || null, dismissed: !!f.dismissed, confirmed: !!f.confirmed }));
 }
 
@@ -351,6 +352,25 @@ const COPY_DETAIL = {
   zero_all: 'copy',
   comment: 'Bài bị giáo viên xác định CHÉP BÀI → 0 điểm cả bài.',
 };
+// Nhận xét / dòng chi tiết phạt chép bài ghi RÕ chép bài của bạn nào (tên các bạn trong cờ đã xác nhận)
+function copyTexts(names) {
+  const list = [...new Set((names || []).map((n) => String(n || '').trim()).filter(Boolean))];
+  if (!list.length) return { feedback: COPY_FEEDBACK, detail: { ...COPY_DETAIL } };
+  const who = list.join(', ');
+  return {
+    feedback: `Bài làm bị giáo viên xác định CHÉP BÀI — giống bài của bạn ${who} → 0 điểm cả bài.`,
+    detail: { ...COPY_DETAIL, copied_with: list, comment: `Bài bị giáo viên xác định CHÉP BÀI (giống bài của bạn ${who}) → 0 điểm cả bài.` },
+  };
+}
+// Tên bạn cùng cặp chép của bài subId, theo các cờ (đã lấy từ copy_flags)
+function partnerNames(db, subId, flags) {
+  const getName = db.prepare('SELECT full_name FROM users WHERE id=?');
+  return flags.map((f) => {
+    const other = Number(f.sub_a) === Number(subId) ? f.student_b : f.student_a;
+    const u = other != null ? getName.get(Number(other)) : null;
+    return u ? u.full_name : null;
+  });
+}
 
 function parseDetails(raw) {
   if (!raw) return [];
@@ -369,11 +389,19 @@ function hasCopyZero(details) {
 
 // Áp phạt 0 điểm do chép bài lên 1 bài nộp và lưu bản cũ (gồm submitted_at, penalty_kind) vào restoreMap.
 // Bài đã có dòng zero_all:'copy' thì bỏ qua (gọi 2 lần không phạt chồng). Bài chưa có (vd lần nộp mới) → phạt + ghi đè snapshot.
-function applyCopyPenaltyToSub(db, subId, restoreMap) {
+function applyCopyPenaltyToSub(db, subId, restoreMap, names) {
   const sub = db.prepare('SELECT id, score, raw_score, penalty_kind, feedback, grading_details, submitted_at FROM submissions WHERE id=?').get(Number(subId));
   if (!sub) return false;
   const details = parseDetails(sub.grading_details);
-  if (hasCopyZero(details)) return false;
+  if (hasCopyZero(details)) {
+    // Đã phạt (cờ khác) → chỉ cập nhật tên các bạn chép cùng trong nhận xét, không chụp lại bản cũ
+    if (names && names.some(Boolean)) {
+      const t = copyTexts(names);
+      const upd = details.map((d) => (d && d.zero_all === 'copy' ? t.detail : d));
+      db.prepare('UPDATE submissions SET feedback=?, grading_details=? WHERE id=?').run(t.feedback, JSON.stringify(upd), sub.id);
+    }
+    return false;
+  }
   restoreMap[String(sub.id)] = {
     score: sub.score ?? null,
     raw_score: sub.raw_score ?? null,
@@ -383,9 +411,10 @@ function applyCopyPenaltyToSub(db, subId, restoreMap) {
     submitted_at: sub.submitted_at ?? null,
   };
   const rawScore = sub.raw_score != null ? sub.raw_score : (sub.score ?? null);
-  const newDetails = [{ ...COPY_DETAIL }, ...details.filter((d) => !(d && d.zero_all))];
+  const t = copyTexts(names);
+  const newDetails = [t.detail, ...details.filter((d) => !(d && d.zero_all))];
   db.prepare("UPDATE submissions SET score=0, raw_score=?, penalty_kind='copy', feedback=?, grading_details=? WHERE id=?")
-    .run(rawScore, COPY_FEEDBACK, JSON.stringify(newDetails), sub.id);
+    .run(rawScore, t.feedback, JSON.stringify(newDetails), sub.id);
   return true;
 }
 
@@ -396,8 +425,11 @@ function confirmFlag(db, flagId) {
   const flag = db.prepare('SELECT * FROM copy_flags WHERE id=?').get(Number(flagId));
   if (!flag) return false;
   const restoreMap = parseRestore(flag.restore);
-  applyCopyPenaltyToSub(db, flag.sub_a, restoreMap);
-  applyCopyPenaltyToSub(db, flag.sub_b, restoreMap);
+  // Tên bạn chép cùng: cờ này + các cờ đã xác nhận khác của từng bài (1 em có thể chép của nhiều bạn)
+  const others = db.prepare('SELECT sub_a, sub_b, student_a, student_b FROM copy_flags WHERE confirmed=1 AND dismissed=0 AND id<>? AND (sub_a=? OR sub_b=?)');
+  const namesFor = (sid) => partnerNames(db, sid, [flag, ...others.all(flag.id, Number(sid), Number(sid))]);
+  applyCopyPenaltyToSub(db, flag.sub_a, restoreMap, namesFor(flag.sub_a));
+  applyCopyPenaltyToSub(db, flag.sub_b, restoreMap, namesFor(flag.sub_b));
   db.prepare('UPDATE copy_flags SET confirmed=1, restore=? WHERE id=?')
     .run(JSON.stringify(restoreMap), flag.id);
   return true;
@@ -416,7 +448,18 @@ function unconfirmFlag(db, flagId) {
   const upd = db.prepare('UPDATE submissions SET score=?, raw_score=?, penalty_kind=?, feedback=?, grading_details=? WHERE id=?');
   [flag.sub_a, flag.sub_b].forEach((sid) => {
     if (sid == null) return;
-    if (hasOther.get(flag.id, Number(sid), Number(sid))) return;
+    if (hasOther.get(flag.id, Number(sid), Number(sid))) {
+      // Vẫn bị phạt vì cặp khác → nhận xét chỉ còn tên các bạn ở cờ đã xác nhận còn lại
+      const rest = db.prepare('SELECT sub_a, sub_b, student_a, student_b FROM copy_flags WHERE confirmed=1 AND dismissed=0 AND id<>? AND (sub_a=? OR sub_b=?)').all(flag.id, Number(sid), Number(sid));
+      const cur = db.prepare('SELECT grading_details FROM submissions WHERE id=?').get(Number(sid));
+      const d = parseDetails(cur && cur.grading_details);
+      if (hasCopyZero(d)) {
+        const t = copyTexts(partnerNames(db, sid, rest));
+        db.prepare('UPDATE submissions SET feedback=?, grading_details=? WHERE id=?')
+          .run(t.feedback, JSON.stringify(d.map((x) => (x && x.zero_all === 'copy' ? t.detail : x))), Number(sid));
+      }
+      return;
+    }
     const snap = restoreMap[String(sid)];
     if (!snap) return;
     const cur = getCur.get(Number(sid));
@@ -435,12 +478,18 @@ function dismissFlag(db, flagId) {
   db.prepare('UPDATE copy_flags SET dismissed=1 WHERE id=?').run(Number(flagId));
 }
 
+// Mở lại cờ đã bỏ ("Không phải chép" bấm nhầm) → cặp quay về trạng thái nghi chép, chưa xác nhận
+function undismissFlag(db, flagId) {
+  ensureTables(db);
+  db.prepare('UPDATE copy_flags SET dismissed=0 WHERE id=?').run(Number(flagId));
+}
+
 // Sau khi chấm lại bài nộp (ghi điểm mới): chỉ áp phạt lại nếu submitted_at hiện tại KHỚP với submitted_at đã lưu
 // trong cờ ĐÃ XÁC NHẬN (giáo viên chấm lại đúng lần nộp bị phạt). Lần nộp mới (submitted_at khác) → không phạt.
 function applyConfirmedPenalties(db, submissionId) {
   ensureTables(db);
   const subId = Number(submissionId);
-  const flags = db.prepare('SELECT id, restore FROM copy_flags WHERE confirmed=1 AND dismissed=0 AND (sub_a=? OR sub_b=?)').all(subId, subId);
+  const flags = db.prepare('SELECT id, restore, sub_a, sub_b, student_a, student_b FROM copy_flags WHERE confirmed=1 AND dismissed=0 AND (sub_a=? OR sub_b=?)').all(subId, subId);
   if (!flags.length) return false;
   const sub = db.prepare('SELECT id, score, raw_score, penalty_kind, feedback, grading_details, submitted_at FROM submissions WHERE id=?').get(subId);
   if (!sub) return false;
@@ -467,9 +516,10 @@ function applyConfirmedPenalties(db, submissionId) {
     updFlag.run(JSON.stringify(restoreMap), f.id);
   });
   const rawScore = sub.raw_score != null ? sub.raw_score : (sub.score ?? null);
-  const newDetails = [{ ...COPY_DETAIL }, ...details.filter((d) => !(d && d.zero_all))];
+  const t = copyTexts(partnerNames(db, sub.id, matching));
+  const newDetails = [t.detail, ...details.filter((d) => !(d && d.zero_all))];
   db.prepare("UPDATE submissions SET score=0, raw_score=?, penalty_kind='copy', feedback=?, grading_details=? WHERE id=?")
-    .run(rawScore, COPY_FEEDBACK, JSON.stringify(newDetails), sub.id);
+    .run(rawScore, t.feedback, JSON.stringify(newDetails), sub.id);
   return true;
 }
 
@@ -590,7 +640,7 @@ function onGraded(db, { sub, submissionId, aiResult, details }) {
 
 module.exports = {
   THRESHOLDS, normalizeText, shingles, jaccard, hamming, dhashFromCanvas, dhashFromJpeg, fileSha256,
-  buildFingerprint, compareFingerprints, ensureTables, recordAndCompare, flagsForHomework, dismissFlag,
+  buildFingerprint, compareFingerprints, ensureTables, recordAndCompare, flagsForHomework, dismissFlag, undismissFlag, copyTexts,
   confirmFlag, unconfirmFlag, applyConfirmedPenalties, COPY_FEEDBACK,
   needsAiCheck, COPY_REVIEW_MODELS, verifyFlagWithAi, onGraded,
 };

@@ -527,7 +527,12 @@ function finalize(kind, K, sub, submissionId, ctx, aiResult) {
   // Bài nộp không tự viết tay — ảnh chụp màn hình / lời giải in sẵn / ảnh chữ viết tay do AI tạo (cả 2 lần chấm AI đều
   // nhận ra) → 0 điểm CẢ BÀI, kể cả phần
   // máy tự chấm. Dòng đầu chi tiết có zero_all để "sửa đáp án → tự tính lại điểm" không cộng lại điểm cho bài này.
-  const zeroAll = aiResult && aiResult.zero_all;
+  let zeroAll = aiResult && aiResult.zero_all;
+  // Giáo viên đã xác nhận bài KHÔNG tự viết tay → chấm lại vẫn 0 điểm cả bài
+  if (!zeroAll && aiResult && kind === 'hw' && sub.handwriting_verdict === 'not_handwritten') {
+    const { NOT_HANDWRITTEN_FEEDBACK } = require('./handwritingReview');
+    zeroAll = { reason: 'not_handwritten', feedback: NOT_HANDWRITTEN_FEEDBACK, note: 'giáo viên đã xác nhận' };
+  }
   let rawScore = null;
   let penaltyKind = null;
   if (zeroAll) {
@@ -561,7 +566,7 @@ function finalize(kind, K, sub, submissionId, ctx, aiResult) {
   deferredSince.delete(`${kind}:${submissionId}`);
   removeGradedFiles(sub.graded_pages); // ảnh chấm của lần chấm trước (chấm lại) không còn dùng
   if (kind === 'hw') {
-    db.prepare(`UPDATE ${K.table} SET score=?,raw_score=?,penalty_kind=?,feedback=?,grading_details=?,graded_pages=?,graded_at=?,graded_by_ai=?,grading_status='done' WHERE id=?`)
+    db.prepare(`UPDATE ${K.table} SET score=?,raw_score=?,penalty_kind=?,feedback=?,grading_details=?,graded_pages=?,graded_at=?,graded_by_ai=?,handwriting_restore=NULL,grading_status='done' WHERE id=?`)
       .run(total, rawScore, penaltyKind, feedback, JSON.stringify(details), aiMarks ? JSON.stringify(aiMarks) : null, new Date().toISOString(), needAi ? 1 : 0, submissionId);
   } else {
     db.prepare(`UPDATE ${K.table} SET score=?,feedback=?,grading_details=?,graded_pages=?,graded_at=?,graded_by_ai=?,grading_status='done' WHERE id=?`)
@@ -698,6 +703,7 @@ async function gradeRecord(kind, submissionId, { force = false } = {}) {
         lessons: lessonsFor(db, kind === 'hw' ? sub.hw_id : null),
         hints: kind === 'hw' ? commonErrorHints(db, sub.hw_id) : [],
         header: headerFor(sub, ctx),
+        trustHandwriting: sub.handwriting_verdict === 'handwritten',
       });
     }
     return finalize(kind, K, sub, submissionId, ctx, aiResult);
@@ -853,6 +859,7 @@ async function runScheduledGrading({ homeworkId = null, reason = '', realtime = 
           studentAnswers: it.sub.structured_answers,
           annotatePrefix: `hw_${it.id}_${Date.now()}`,
           header: headerFor(it.sub, it.ctx),
+          trustHandwriting: it.sub.handwriting_verdict === 'handwritten',
         })));
       } catch (err) {
         results = chunk.map(() => ({ ok: false, error: err }));

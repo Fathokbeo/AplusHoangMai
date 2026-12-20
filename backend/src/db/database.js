@@ -482,6 +482,9 @@ function initSchema() {
   try { db.exec('ALTER TABLE submissions ADD COLUMN raw_score REAL'); } catch { /* đã có cột */ }
   // Loại phạt 0 điểm: 'not_handwritten' | 'copy' | NULL
   try { db.exec('ALTER TABLE submissions ADD COLUMN penalty_kind TEXT'); } catch { /* đã có cột */ }
+  // Giáo viên xét bài "không tự viết tay": 'handwritten' | 'not_handwritten' | NULL (chưa xét) + bản cũ để đổi ý trả lại
+  addCol('submissions', 'handwriting_verdict', 'TEXT');
+  addCol('submissions', 'handwriting_restore', 'TEXT');
   // Thi thử: các ô thông tin admin tự thêm (JSON [{ key, label, value }])
   addCol('mock_attempts', 'extra_info', 'TEXT');
   // Thi thử bằng tài khoản học sinh (đã đăng nhập): không phải điền thông tin, bài làm gắn với tài khoản.

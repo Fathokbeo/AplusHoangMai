@@ -1,5 +1,7 @@
 // Ảnh bài làm đã chấm (AI vẽ ✓/✗, gạch chỗ sai, sắp đúng thứ tự trang) + kết quả đối chiếu 2 lần chấm.
-// Server lưu ở cột graded_pages: { pages: [{ name, page, file, filePage }], review?: {...} }.
+// Server lưu ở cột graded_pages: { pages: [{ name, page, file, filePage, rotate? }], review?: {...} }.
+// file = tên file bài GỐC trong /uploads/submissions/, filePage = trang trong file (PDF),
+// rotate = số độ xoay theo chiều kim đồng hồ (tính SAU EXIF) để ảnh gốc đứng thẳng; thứ tự mảng = thứ tự trang đúng.
 // Học sinh chỉ nhận được { pages } và chỉ từ "Thời gian xem đáp án".
 
 export type GradedReview = {
@@ -19,7 +21,8 @@ export type GradedReview = {
   not_handwritten_suspect?: boolean; // 1 lần chấm nghi không tự viết tay → giữ điểm, giáo viên xem lại
 };
 
-type Graded = { pages: { name: string }[]; review?: GradedReview };
+export type GradedPage = { name: string; page?: number; file?: string; filePage?: number; rotate?: number };
+type Graded = { pages: GradedPage[]; review?: GradedReview };
 
 export function parseGraded(raw: unknown): Graded | null {
   if (!raw) return null;
@@ -37,4 +40,21 @@ export function gradedPageUrls(raw: unknown): string[] {
 
 export function gradedReview(raw: unknown): GradedReview | null {
   return parseGraded(raw)?.review || null;
+}
+
+// Ảnh bài GỐC theo đúng thứ tự trang AI đọc, kèm số độ cần xoay (chiều kim đồng hồ) để đứng thẳng.
+// Bỏ trang không có file gốc.
+export function originalPagesInOrder(raw: unknown): { url: string; rotate: number; filePage: number }[] {
+  const g = parseGraded(raw);
+  if (!g) return [];
+  return g.pages
+    .filter((p) => p && typeof p.file === 'string' && p.file)
+    .map((p) => {
+      const r = Number(p.rotate) || 0;
+      return {
+        url: `/uploads/submissions/${p.file}`,
+        rotate: ((Math.round(r / 90) * 90) % 360 + 360) % 360,
+        filePage: Number(p.filePage) || 1,
+      };
+    });
 }

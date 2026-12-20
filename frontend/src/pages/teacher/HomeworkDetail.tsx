@@ -253,21 +253,56 @@ export default function HomeworkDetail() {
   const graded = hw.submissions?.filter((s: any) => s.score !== null).length || 0;
   // ── Bài cần thầy cô chú ý: không tự viết tay (0đ) / nghi không tự viết tay / nghi chép bài ──
   const copyFlags: CopyFlag[] = hw.copy_flags || [];
-  const activeFlags = copyFlags.filter((f) => f.confirmed || f.ai_verdict !== 'no');
-  const aiClearedFlags = copyFlags.filter((f) => !f.confirmed && f.ai_verdict === 'no');
+  const activeFlags = copyFlags.filter((f) => !f.dismissed && (f.confirmed || f.ai_verdict !== 'no'));
+  const aiClearedFlags = copyFlags.filter((f) => !f.dismissed && !f.confirmed && f.ai_verdict === 'no');
+  // Cặp giáo viên đã bấm "Không phải chép": vẫn hiện mờ trong khung (cuối danh sách), không tính là cần chú ý
+  const dismissedFlags = copyFlags.filter((f) => !!f.dismissed);
   const rosterBySub = new Map<number, any>(roster.filter((s: any) => s.submission_id).map((s: any) => [s.submission_id, s]));
-  const attention = new Map<number, { zero: string | null; suspect: boolean; copies: CopyFlag[] }>();
+  const attention = new Map<number, { zero: string | null; zeroConfirmed: boolean; suspect: boolean; copies: CopyFlag[] }>();
+  // Hàng xử lý bài viết tay trong khung chú ý: chưa xử lý (0đ / nghi) và đã xử lý (GV xác nhận tự viết tay)
+  const hwRows: { s: any; kind: 'zero' | 'suspect'; reason: string }[] = [];
+  // Đã xử lý: verdict 'handwritten' (GV xác nhận tự viết tay) / 'not_handwritten' (GV xác nhận không tự viết tay · 0đ)
+  const hwHandledRows: { s: any; verdict: 'handwritten' | 'not_handwritten' }[] = [];
   roster.forEach((s: any) => {
     if (!s.submission_id) return;
-    const zero = notHandwrittenZero(s);
-    const suspect = !zero && !!gradedReview(s.graded_pages)?.not_handwritten_suspect;
+    const verdict = s.handwriting_verdict as 'handwritten' | 'not_handwritten' | null | undefined;
+    const review = gradedReview(s.graded_pages);
+    // GV đã xác nhận bài tự viết tay → không còn là "nghi" (chỉ hiện 1 hàng mờ trong khung)
+    const zero = verdict === 'handwritten' ? null
+      : notHandwrittenZero(s) || (verdict === 'not_handwritten' ? 'Giáo viên xác nhận bài không tự viết tay → 0 điểm' : null);
+    const suspect = !zero && verdict !== 'handwritten' && !!review?.not_handwritten_suspect;
+    const zeroConfirmed = !!zero && verdict === 'not_handwritten';
+    if (verdict === 'handwritten') hwHandledRows.push({ s, verdict: 'handwritten' });
+    else if (zeroConfirmed) hwHandledRows.push({ s, verdict: 'not_handwritten' });
+    else if (zero) hwRows.push({ s, kind: 'zero', reason: review?.note || zero });
+    else if (suspect) hwRows.push({ s, kind: 'suspect', reason: review?.note || 'Một lần AI chấm nghi bài không tự viết tay — vẫn giữ điểm, thầy cô xem lại' });
     const copies = activeFlags.filter((f) => f.sub_a === s.submission_id || f.sub_b === s.submission_id);
-    if (zero || suspect || copies.length) attention.set(s.student_id, { zero, suspect, copies });
+    if (zero || suspect || copies.length) attention.set(s.student_id, { zero, zeroConfirmed, suspect, copies });
   });
-  const zeroCount = [...attention.values()].filter((a) => a.zero).length;
+  const zeroCount = [...attention.values()].filter((a) => a.zero && !a.zeroConfirmed).length;
   const suspectCount = [...attention.values()].filter((a) => a.suspect).length;
-  const attentionCount = attention.size;
+  // Chỉ đếm bài CHƯA xử lý (bài GV đã xác nhận không tự viết tay vẫn có nhãn 0đ trong bảng nhưng không tính)
+  const attentionCount = [...attention.values()].filter((a) => (a.zero && !a.zeroConfirmed) || a.suspect || a.copies.length > 0).length;
+  // Khung chú ý hiện khi có bất kỳ hàng nào; còn mục chưa xử lý → viền đỏ, chỉ còn mục đã xử lý → xám
+  const attentionBoxRows = hwRows.length + hwHandledRows.length + copyFlags.length;
+  const attentionUnresolved = attentionCount > 0;
   const subName = (subId: number, fallback?: string | null) => rosterBySub.get(subId)?.full_name || fallback || `Bài #${subId}`;
+  const setHandwriting = async (s: any, verdict: 'not_handwritten' | 'handwritten') => {
+    if (verdict === 'not_handwritten' && !window.confirm('Xác nhận bài không tự viết tay? Bài sẽ bị 0 điểm (học sinh thấy sau hạn nộp).')) return;
+    try {
+      const res = await api.post(`/homework/${id}/submissions/${s.submission_id}/handwriting`, { verdict });
+      toast.success(res.data.message);
+      fetchHw();
+    } catch (err: any) { toast.error(err.response?.data?.message || 'Không cập nhật được'); }
+  };
+  const undismissCopyFlag = async (f: CopyFlag) => {
+    try {
+      await api.post(`/homework/${id}/copy-flags/${f.id}/undismiss`);
+      toast.success('Đã mở lại cờ nghi chép cho cặp này');
+      setCompare(null);
+      fetchHw();
+    } catch (err: any) { toast.error(err.response?.data?.message || 'Không mở lại cờ được'); }
+  };
   const dismissCopyFlag = async (f: CopyFlag) => {
     try {
       await api.post(`/homework/${id}/copy-flags/${f.id}/dismiss`);
@@ -433,21 +468,56 @@ export default function HomeworkDetail() {
         </div>
       </div>
       {/* CẢNH BÁO: bài không tự viết tay / nghi không tự viết tay / cặp nghi chép bài — giáo viên phải thấy ngay */}
-      {attentionCount > 0 && (
-        <div style={{ marginTop: 12, border: '2px solid #C62828', background: '#FFF1F1', borderRadius: 10, padding: '0.75rem 1rem' }}>
+      {attentionBoxRows > 0 && (
+        <div style={{ marginTop: 12, border: attentionUnresolved ? '2px solid #C62828' : '2px solid #CCC', background: attentionUnresolved ? '#FFF1F1' : '#FAFAFA', borderRadius: 10, padding: '0.75rem 1rem' }}>
           {(
             <>
-              <div style={{ fontWeight: 800, color: '#C62828', fontSize: '1rem', display: 'flex', alignItems: 'center', gap: 6 }}>
-                <AlertTriangle size={18} /> ⚠ Cần thầy cô chú ý
+              <div style={{ fontWeight: 800, color: attentionUnresolved ? '#C62828' : '#888', fontSize: '1rem', display: 'flex', alignItems: 'center', gap: 6 }}>
+                {attentionUnresolved ? <><AlertTriangle size={18} /> ⚠ Cần thầy cô chú ý</> : <><CheckCircle size={18} /> Đã xử lý</>}
               </div>
-              <ul style={{ margin: '6px 0 0', paddingLeft: 20, color: '#B71C1C', fontSize: '0.88rem' }}>
+              <ul style={{ margin: '6px 0 0', paddingLeft: 20, color: attentionUnresolved ? '#B71C1C' : '#888', fontSize: '0.88rem' }}>
                 {zeroCount > 0 && <li><strong>{zeroCount} bài</strong> không tự viết tay (ảnh chụp màn hình / lời giải in sẵn / ảnh AI tạo) — đã cho 0 điểm</li>}
                 {suspectCount > 0 && <li><strong>{suspectCount} bài</strong> nghi không tự viết tay</li>}
                 {activeFlags.length > 0 && <li><strong>{activeFlags.length} cặp</strong> nghi chép bài</li>}
+                {dismissedFlags.length > 0 && <li style={{ color: '#888' }}><strong>{dismissedFlags.length} cặp</strong> đã xác nhận không chép</li>}
               </ul>
             </>
           )}
-          {copyFlags.length > 0 && (
+          {hwRows.length > 0 && (
+            <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {hwRows.map(({ s, kind, reason }) => {
+                const confirmed = s.handwriting_verdict === 'not_handwritten';
+                return (
+                  <div key={`hw-${s.submission_id}`} style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: '0.84rem', padding: '6px 8px', background: 'white', borderRadius: 8, color: '#333', border: '1px solid #F5C6C6' }}>
+                    <span style={{ flex: 1, minWidth: 240 }} title={reason}>
+                      <strong style={{ color: '#C62828' }}>{s.full_name}</strong>
+                      {' · '}<span style={{ color: kind === 'zero' ? '#C62828' : '#E65100', fontWeight: 700 }}>
+                        {kind === 'zero' ? 'Không tự viết tay · 0đ' : 'Nghi không tự viết tay'}
+                      </span>
+                      {reason && <>{' · '}{reason.length > 160 ? reason.slice(0, 160) + '…' : reason}</>}
+                    </span>
+                    <button className="btn btn-secondary btn-sm" style={{ whiteSpace: 'nowrap' }} onClick={() => openStudent(s)}>
+                      <Eye size={13} /> Xem bài
+                    </button>
+                    {confirmed ? (
+                      <span style={{ background: '#C62828', color: 'white', fontWeight: 700, fontSize: '0.72rem', padding: '3px 9px', borderRadius: 99, whiteSpace: 'nowrap' }}>
+                        GV ĐÃ XÁC NHẬN · 0đ
+                      </span>
+                    ) : (
+                      <button className="btn btn-sm" style={{ background: '#C62828', color: 'white', border: 'none', fontWeight: 700, whiteSpace: 'nowrap' }} onClick={() => setHandwriting(s, 'not_handwritten')}>
+                        Đúng, không tự viết tay
+                      </button>
+                    )}
+                    <button className="btn btn-ghost btn-sm" style={{ whiteSpace: 'nowrap' }} onClick={() => setHandwriting(s, 'handwritten')}
+                      title="Bài tự viết tay → khôi phục điểm">
+                      Bài tự viết tay
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+          {copyFlags.length > 0 && (activeFlags.length + aiClearedFlags.length) > 0 && (
             <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
               {[...activeFlags, ...aiClearedFlags].map((f) => {
                 const cleared = f.ai_verdict === 'no';
@@ -489,6 +559,52 @@ export default function HomeworkDetail() {
                   </div>
                 );
               })}
+            </div>
+          )}
+          {/* Mục đã xử lý (hiện mờ, cuối danh sách): bài GV xác nhận tự viết tay, cặp GV xác nhận không chép */}
+          {(hwHandledRows.length > 0 || dismissedFlags.length > 0) && (
+            <div style={{ marginTop: 8, display: 'flex', flexDirection: 'column', gap: 6 }}>
+              {hwHandledRows.map(({ s, verdict }) => (
+                <div key={`hwok-${s.submission_id}`} style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: '0.84rem', padding: '6px 8px', background: '#F7F7F7', borderRadius: 8, color: '#999', border: '1px solid #EEE' }}>
+                  <span style={{ flex: 1, minWidth: 240 }}>
+                    <strong style={{ color: '#999' }}>{s.full_name}</strong>
+                  </span>
+                  {verdict === 'handwritten' ? (
+                    <span style={{ background: '#E8F5E9', color: '#2E7D32', fontWeight: 700, fontSize: '0.72rem', padding: '3px 9px', borderRadius: 99, whiteSpace: 'nowrap' }}>
+                      ✓ Đã xác nhận bài tự viết tay
+                    </span>
+                  ) : (
+                    <span style={{ background: '#C62828', color: 'white', fontWeight: 700, fontSize: '0.72rem', padding: '3px 9px', borderRadius: 99, whiteSpace: 'nowrap' }}>
+                      Đã xác nhận không tự viết tay · 0đ
+                    </span>
+                  )}
+                  <button className="btn btn-secondary btn-sm" style={{ whiteSpace: 'nowrap' }} onClick={() => openStudent(s)}>
+                    <Eye size={13} /> Xem bài
+                  </button>
+                  <button className="btn btn-ghost btn-sm" style={{ whiteSpace: 'nowrap' }} onClick={() => setHandwriting(s, verdict === 'handwritten' ? 'not_handwritten' : 'handwritten')}
+                    title={verdict === 'handwritten' ? 'Đổi ý: bài không tự viết tay → 0 điểm' : 'Đổi ý: bài tự viết tay → khôi phục điểm'}>
+                    {verdict === 'handwritten' ? 'Đổi: không tự viết tay' : 'Đổi: bài tự viết tay'}
+                  </button>
+                </div>
+              ))}
+              {dismissedFlags.map((f) => (
+                <div key={f.id} style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: '0.84rem', padding: '6px 8px', background: '#F7F7F7', borderRadius: 8, color: '#999', border: '1px solid #EEE' }}>
+                  <span style={{ flex: 1, minWidth: 240 }}>
+                    <strong style={{ color: '#999' }}>{subName(f.sub_a, f.name_a)} ↔ {subName(f.sub_b, f.name_b)}</strong>
+                    {' · '}{Math.round((f.score || 0) * 100)}%
+                    {' · '}{(f.reasons || []).slice(0, 2).join('; ')}{(f.reasons || []).length > 2 ? '; …' : ''}
+                  </span>
+                  <span style={{ background: '#E8F5E9', color: '#2E7D32', fontWeight: 700, fontSize: '0.72rem', padding: '3px 9px', borderRadius: 99, whiteSpace: 'nowrap' }}>
+                    ✓ Đã xác nhận không chép bài
+                  </span>
+                  <button className="btn btn-secondary btn-sm" style={{ whiteSpace: 'nowrap' }} onClick={() => setCompare(f)}>
+                    <Columns2 size={13} /> So sánh 2 bài
+                  </button>
+                  <button className="btn btn-ghost btn-sm" style={{ whiteSpace: 'nowrap' }} onClick={() => undismissCopyFlag(f)}>
+                    Mở lại cờ
+                  </button>
+                </div>
+              ))}
             </div>
           )}
         </div>
@@ -746,6 +862,7 @@ export default function HomeworkDetail() {
           onDismiss={() => dismissCopyFlag(compare)}
           onConfirm={() => confirmCopyFlag(compare)}
           onUnconfirm={() => unconfirmCopyFlag(compare)}
+          onUndismiss={() => undismissCopyFlag(compare)}
         />
       )}
 

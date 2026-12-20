@@ -14,7 +14,8 @@ const { scheduleRubricGeneration, sanitizePartsConfig, sanitizeHsaConfig, saniti
 const { archiveBeforeResubmit, settleBest, parseBest, bestFilenames } = require('../services/bestAttempt');
 const { removeGradedFiles, gradedPagesForStudent } = require('../services/gradingPages');
 const { addLesson, listLessons, commonErrorHints } = require('../services/gradingLessons');
-const { flagsForHomework, dismissFlag, confirmFlag, unconfirmFlag, ensureTables: ensureCopyTables } = require('../services/copyCheck');
+const { flagsForHomework, dismissFlag, undismissFlag, confirmFlag, unconfirmFlag, ensureTables: ensureCopyTables } = require('../services/copyCheck');
+const { setHandwritingVerdict } = require('../services/handwritingReview');
 const { studentView } = require('../services/penaltyView');
 
 router.use(authMiddleware);
@@ -294,6 +295,7 @@ router.get('/homework/:id', (req, res) => {
     SELECT u.id student_id, u.username, u.full_name, cs.sort_order,
            s.id submission_id, s.file_path, s.files, s.structured_answers, s.submitted_at,
            s.score, s.feedback, s.graded_at, s.graded_by_ai, s.grading_details, s.graded_pages, s.grading_status, s.submit_count, s.best_score,
+           s.raw_score, s.penalty_kind, s.handwriting_verdict,
            s.submitted_by, sb.full_name submitted_by_name,
            m.quiz_score, m.attendance
     FROM class_students cs JOIN users u ON cs.student_id=u.id
@@ -307,7 +309,7 @@ router.get('/homework/:id', (req, res) => {
   roster.forEach((s) => { delete s.sort_order; });
   // Cặp bài nghi chép nhau (copyCheck) — giao diện làm nổi bật cho giáo viên
   let copyFlags = [];
-  try { copyFlags = flagsForHomework(db, hw.id); } catch (e) { console.warn(`[homework] đọc cờ chép bài #${hw.id} lỗi: ${e.message}`); copyFlags = []; }
+  try { copyFlags = flagsForHomework(db, hw.id, { includeDismissed: true }); } catch (e) { console.warn(`[homework] đọc cờ chép bài #${hw.id} lỗi: ${e.message}`); copyFlags = []; }
 
   res.json({
     ...hw, submissions, roster, copy_flags: copyFlags, is_overdue: hw.due_date ? now > hw.due_date : false,
@@ -389,7 +391,7 @@ function acceptSubmission(db, { hw, studentId, uploaded, structuredJson, enforce
 
   let submissionId;
   if (existing) {
-    db.prepare('UPDATE submissions SET file_path=?,files=?,structured_answers=?,submitted_at=?,score=NULL,raw_score=NULL,penalty_kind=NULL,feedback=NULL,grading_details=NULL,graded_pages=NULL,graded_at=NULL,graded_by_ai=0,grading_status=?,grading_attempts=0,submit_count=?,best_attempt=?,best_score=?,submitted_by=? WHERE id=?')
+    db.prepare('UPDATE submissions SET file_path=?,files=?,structured_answers=?,submitted_at=?,score=NULL,raw_score=NULL,penalty_kind=NULL,feedback=NULL,grading_details=NULL,graded_pages=NULL,graded_at=NULL,graded_by_ai=0,handwriting_verdict=NULL,handwriting_restore=NULL,grading_status=?,grading_attempts=0,submit_count=?,best_attempt=?,best_score=?,submitted_by=? WHERE id=?')
       .run(filenames[0] || null, filesJson, structuredJson, now, initialStatus, newSubmitCount, best.bestJson, best.bestScore, submittedBy, existing.id);
     submissionId = existing.id;
   } else {
@@ -567,6 +569,35 @@ router.post('/homework/:id/copy-flags/:flagId/dismiss', requireRole('teacher', '
   if (!flag) return res.status(404).json({ message: 'Không tìm thấy cờ nghi chép' });
   dismissFlag(db, flag.id);
   res.json({ ok: true });
+});
+
+// ── Mở lại cờ đã bỏ ("Không phải chép" bấm nhầm) ──
+router.post('/homework/:id/copy-flags/:flagId/undismiss', requireRole('teacher', 'admin'), (req, res) => {
+  const db = getDb();
+  const hw = db.prepare('SELECT h.id,c.teacher_id FROM homework h JOIN classes c ON h.class_id=c.id WHERE h.id=?').get(req.params.id);
+  if (!hw) return res.status(404).json({ message: 'Không tìm thấy' });
+  if (req.user.role === 'teacher' && hw.teacher_id !== req.user.id) return res.status(403).json({ message: 'Forbidden' });
+  ensureCopyTables(db);
+  const flag = db.prepare('SELECT id FROM copy_flags WHERE id=? AND homework_id=?').get(Number(req.params.flagId), hw.id);
+  if (!flag) return res.status(404).json({ message: 'Không tìm thấy cờ nghi chép' });
+  undismissFlag(db, flag.id);
+  res.json({ ok: true });
+});
+
+// ── Giáo viên xét bài nghi KHÔNG TỰ VIẾT TAY: { verdict: 'not_handwritten' | 'handwritten' } ──
+router.post('/homework/:id/submissions/:subId/handwriting', requireRole('teacher', 'admin'), (req, res) => {
+  const db = getDb();
+  const hw = db.prepare('SELECT h.id,c.teacher_id FROM homework h JOIN classes c ON h.class_id=c.id WHERE h.id=?').get(req.params.id);
+  if (!hw) return res.status(404).json({ message: 'Không tìm thấy' });
+  if (req.user.role === 'teacher' && hw.teacher_id !== req.user.id) return res.status(403).json({ message: 'Forbidden' });
+  const sub = db.prepare('SELECT id, grading_status FROM submissions WHERE id=? AND homework_id=?').get(Number(req.params.subId), hw.id);
+  if (!sub) return res.status(404).json({ message: 'Không tìm thấy bài nộp' });
+  if (sub.grading_status === 'grading') return res.status(409).json({ message: 'Bài đang được chấm — thử lại sau ít phút' });
+  const r = setHandwritingVerdict(db, sub.id, req.body && req.body.verdict);
+  if (!r.ok) return res.status(400).json({ message: r.message });
+  if (r.regrade) { try { queueRegrade(sub.id); } catch (e) { console.warn(`[homework] xếp chấm lại #${sub.id} lỗi: ${e.message}`); } }
+  else settleBest(db, sub.id); // cho 0đ → lần nộp trước điểm cao hơn thì được giữ (như giáo viên sửa điểm)
+  res.json({ ok: true, message: r.message });
 });
 
 // ── Giáo viên xác nhận chép bài → 0 điểm cả 2 bài, học sinh thấy ngay (còn hạn vẫn nộp lại được) ──

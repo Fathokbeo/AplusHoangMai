@@ -49,6 +49,24 @@ const landscape = { index: 2, width: 800, height: 600, jpeg: jpeg(800, 600) };
   answer = ''; f = await verifyPageRotation([{ ...landscape, index: 1 }], { page_rotation: [90] }, []);
   assert.deepStrictEqual(f.page_rotation, [90]);
 
+  // 6b) Trang KHUNG DỌC nhưng vở xoay ngang (dòng chữ chạy dọc), 2 lượt chấm cùng 0° → vẫn kiểm tra 4 hướng; trả C → 90
+  const sideways = (() => {
+    const w = 600, h = 800, c = createCanvas(w, h), g = c.getContext('2d');
+    g.fillStyle = '#fff'; g.fillRect(0, 0, w, h); g.strokeStyle = '#123'; g.lineWidth = 2;
+    let sd = 3; const rnd = () => ((sd = (sd * 16807) % 2147483647) / 2147483647);
+    for (let x = 60; x < w - 40; x += 40) { // dòng chữ chạy DỌC
+      for (let y = 80; y < h - 80; y += 16) { g.beginPath(); g.moveTo(x, y); for (let k = 0; k < 3; k++) g.lineTo(x + rnd() * 14, y + rnd() * 14); g.stroke(); }
+    }
+    return { index: 1, width: w, height: h, jpeg: c.toBuffer('image/jpeg', 85) };
+  })();
+  answer = 'C'; calls.length = 0;
+  f = await verifyPageRotation([sideways], { page_rotation: [0] }, [{ page_rotation: [0] }, { page_rotation: [0] }]);
+  assert.deepStrictEqual(calls, [4], 'phải cho xem 4 hướng'); assert.deepStrictEqual(f.page_rotation, [90]);
+  // Trang đó AI đã bảo 90 → khớp hướng dòng chữ, không gọi thêm
+  answer = 'A'; calls.length = 0;
+  f = await verifyPageRotation([sideways], { page_rotation: [90] }, [{ page_rotation: [90] }]);
+  assert.deepStrictEqual(calls, [2]); // deg≠0 vẫn kiểm tra 90↔270 như cũ
+
   // 7) findSpot: quanh chỗ muốn đặt đã kín nhãn → tìm chỗ khác trên trang, KHÔNG đè lên nhãn đã có
   const W = 600, H = 800;
   const inkMap = { isInkFree: (x, y) => y < 700 ? false : true }; // chỉ dải dưới cùng sạch mực

@@ -4,7 +4,7 @@ const { parsePartsConfig, partEnabled, describeAnswerKey, describeStudentAnswers
 const { generateJson, generateJsonMulti, isQuotaError } = require('./geminiClient');
 const { withCacheBreak } = require('./claudeClient');
 const claudeRoles = require('./claudeRoles');
-const { preparePages, renderGradedPages, orientationPreview } = require('./gradingPages');
+const { preparePages, renderGradedPages, orientationPreview, textLineDirection } = require('./gradingPages');
 
 // ── Chọn model ───────────────────────────────────────────────────────────────────────
 // Thứ tự ưu tiên khi chấm (xoay vòng ở geminiClient.generateJson):
@@ -475,6 +475,7 @@ async function gradeGroupInner(common, students) {
       S.push({
         i, idx: S.length + 1, pages, N: pages.length, annotatePrefix: st.annotatePrefix || null,
         header: typeof st.header === 'function' ? st.header : null,
+        trustHandwriting: !!st.trustHandwriting, // giáo viên đã xác nhận bài tự viết tay → bỏ qua kết luận "không tự viết tay"
         studentBlock: studentText ? `\nĐÁP ÁN HỌC SINH ĐÃ ĐIỀN Ở GIAO DIỆN (dùng CHÍNH cái này làm bài làm phần khách quan, không dò trong ảnh):\n${studentText}\n` : '',
       });
     } catch (error) {
@@ -791,7 +792,7 @@ Trả về JSON theo schema.`,
     }
     // Bài nộp không tự viết tay (ảnh chụp màn hình / lời giải in sẵn / ảnh AI tạo) → 0 điểm CẢ BÀI. Chỉ khi MỌI lần chấm
     // thành công đều nhận như vậy (1 lần nghi, lần kia không → giữ điểm, gắn cờ giáo viên xem lại) để tránh cho 0 oan.
-    const handVotes = [r1, r2].filter(Boolean);
+    const handVotes = s.trustHandwriting ? [] : [r1, r2].filter(Boolean);
     const notHandwritten = handVotes.length > 0 && handVotes.every((r) => r.not_handwritten);
     const notHandwrittenSuspect = !notHandwritten && handVotes.some((r) => r.not_handwritten);
     const notHandNote = (handVotes.find((r) => r.not_handwritten_note) || {}).not_handwritten_note || '';
@@ -935,10 +936,16 @@ async function verifyPageRotation(pages, final, runs) {
     const deg = Number(rot[i]) || 0;
     const disagree = runs.filter(Boolean).some((r) => Array.isArray(r.page_rotation) && (Number(r.page_rotation[i]) || 0) !== deg);
     const landscape = page.width > page.height * 1.1;
-    if (!deg && !disagree && !landscape) continue;
-    // Bản AI chọn + bản xoay thêm 180°; trang chụp ngang mà AI chọn 0/180 → thêm cả 2 hướng đứng
+    // Hướng dòng chữ đo trực tiếp trên ảnh (không tốn lượt AI): bắt trang vở xoay ngang nằm trong KHUNG ẢNH DỌC
+    // mà cả 2 lượt chấm đều trả 0° (20/12/2026: ảnh chấm ra chữ nằm dọc, bút đỏ vẽ ngang)
+    let dir = null;
+    try { dir = await textLineDirection(page); } catch { dir = null; }
+    const conflict = !!dir && ((dir === 'vertical') !== (deg % 180 !== 0));
+    if (!deg && !disagree && !landscape && !conflict) continue;
+    // Bản AI chọn + bản xoay thêm 180°; trang chụp ngang / dòng chữ nằm dọc mà AI chọn 0/180 → thêm cả 2 hướng đứng
     const cands = [deg, (deg + 180) % 360];
-    if (landscape && deg % 180 === 0) cands.push(90, 270);
+    if ((landscape || conflict) && deg % 180 === 0) cands.push(90, 270);
+    else if (conflict) cands.push(0, 180);
     const letters = ['A', 'B', 'C', 'D'];
     try {
       const imgs = [];
@@ -961,10 +968,10 @@ async function verifyPageRotation(pages, final, runs) {
 
 // Chấm 1 bài (giáo viên bấm "chấm lại", bài thi thử...): nhóm 1 học sinh.
 async function gradeSubmission(answerFilePath, submissionFilePaths, maxScore = 10, gradingNote = '', opts = {}) {
-  const { partsConfig = null, scope = null, studentAnswers = null, annotatePrefix = null, models = null, realtime = false, lessons = [], hints = [], header = null } = opts;
+  const { partsConfig = null, scope = null, studentAnswers = null, annotatePrefix = null, models = null, realtime = false, lessons = [], hints = [], header = null, trustHandwriting = false } = opts;
   const [r] = await gradeGroup(
     { answerFilePath, maxScore, gradingNote, partsConfig, scope, models, realtime, lessons, hints },
-    [{ files: submissionFilePaths, studentAnswers, annotatePrefix, header }],
+    [{ files: submissionFilePaths, studentAnswers, annotatePrefix, header, trustHandwriting }],
   );
   if (!r.ok) throw r.error;
   return r;
