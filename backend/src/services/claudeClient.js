@@ -22,6 +22,38 @@ const sha256 = (s) => crypto.createHash('sha256').update(s).digest('hex');
 const isClaudeModel = (model) => typeof model === 'string' && /^claude-/.test(model);
 const isClaudeKey = (key) => typeof key === 'string' && /^sk-ant-/.test(key);
 
+// ── Toạ độ trên ảnh ─────────────────────────────────────────────────────────────────────────────
+// Tài liệu Anthropic (Vision › Coordinates and bounding boxes): Claude làm KÉM khi xin toạ độ chuẩn hoá 0–1000,
+// tốt nhất với toạ độ PIXEL trên ảnh nó xử lý. Prompt chấm bài viết cho Gemini ("thang 0–1000") → khi gửi Claude
+// đổi thành toạ độ pixel; aiGrading quy đổi lại về 0–1000 (claudePixelBoxesToNorm). Lỗi cũ (20/12/2026): gạch chân,
+// điểm từng bài vẽ lệch xuống dưới ~×1,2, rơi vào dòng khác / chỗ giấy trắng.
+const NORM_RE = /thang\s*0\s*[–-]\s*1000/g;
+const PIXEL_WORDING = 'tính bằng PIXEL trên chính ảnh đó (gốc (0,0) ở góc trên-trái; chiều rộng × chiều cao ảnh ghi ở nhãn trang)';
+const toPixelWording = (t) => (typeof t === 'string' ? t.replace(NORM_RE, PIXEL_WORDING) : t);
+
+// Claude 4.7 trở về sau: tầng độ phân giải cao (cạnh ≤ 2576 px, ≤ 4784 token ảnh); model cũ hơn: 1568 / 1568
+function imageLimits(model) {
+  const m = /^claude-[a-z]+-(\d+)(?:-(\d+))?/.exec(String(model || ''));
+  const major = m ? Number(m[1]) : 0, minor = m && m[2] && m[2].length <= 2 ? Number(m[2]) : 0;
+  const high = major >= 5 || (major === 4 && minor >= 7);
+  return high ? { maxEdge: 2576, maxTokens: 4784 } : { maxEdge: 1568, maxTokens: 1568 };
+}
+const roundHalfEven = (v) => { const f = Math.floor(v); return v - f !== 0.5 ? Math.round(v) : (f % 2 === 0 ? f : f + 1); };
+// Kích thước ảnh Claude THỰC SỰ xử lý (đã thu nhỏ nếu vượt giới hạn) — theo hàm mẫu trong tài liệu Anthropic
+function processedImageSize(width, height, { maxEdge = 2576, maxTokens = 4784 } = {}) {
+  const fits = (w, h) => Math.ceil(w / 28) * 28 <= maxEdge && Math.ceil(h / 28) * 28 <= maxEdge
+    && Math.ceil(w / 28) * Math.ceil(h / 28) <= maxTokens;
+  if (fits(width, height)) return [width, height];
+  if (height > width) { const [h, w] = processedImageSize(height, width, { maxEdge, maxTokens }); return [w, h]; }
+  const ar = width / height;
+  let lo = 1, hi = width;
+  while (lo + 1 < hi) {
+    const mid = Math.floor((lo + hi) / 2);
+    if (fits(mid, Math.max(roundHalfEven(mid / ar), 1))) lo = mid; else hi = mid;
+  }
+  return [lo, Math.max(roundHalfEven(lo / ar), 1)];
+}
+
 // Gắn dấu đặt cache_control sau phần này (không enumerable để JSON.stringify gửi Gemini không thấy)
 function withCacheBreak(part) {
   if (part && typeof part === 'object') {
@@ -49,7 +81,7 @@ function toJsonSchema(geminiSchema) {
   if (!geminiSchema || typeof geminiSchema !== 'object') return geminiSchema;
   const out = {};
   if (geminiSchema.type) out.type = String(geminiSchema.type).toLowerCase();
-  if (geminiSchema.description !== undefined) out.description = geminiSchema.description;
+  if (geminiSchema.description !== undefined) out.description = toPixelWording(geminiSchema.description);
   if (Array.isArray(geminiSchema.enum)) out.enum = geminiSchema.enum.slice();
   if (geminiSchema.items) out.items = toJsonSchema(geminiSchema.items);
   if (geminiSchema.properties && typeof geminiSchema.properties === 'object') {
@@ -75,7 +107,7 @@ function toClaudeContent(parts) {
     if (!p || typeof p !== 'object') continue;
     let block = null;
     if (typeof p.text === 'string') {
-      block = { type: 'text', text: p.text };
+      block = { type: 'text', text: toPixelWording(p.text) };
     } else if (p.inlineData && p.inlineData.data) {
       const mime = String(p.inlineData.mimeType || '').toLowerCase();
       if (mime === 'application/pdf') {
@@ -652,6 +684,8 @@ module.exports = {
   stripCacheControl,
   toJsonSchema,
   toClaudeContent,
+  imageLimits,
+  processedImageSize,
   buildParams,
   buildUsage,
   parseMessage,

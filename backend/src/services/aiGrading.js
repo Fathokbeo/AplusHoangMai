@@ -2,7 +2,7 @@ const fs = require('fs');
 const path = require('path');
 const { parsePartsConfig, partEnabled, describeAnswerKey, describeStudentAnswers } = require('./homeworkParts');
 const { generateJson, generateJsonMulti, isQuotaError } = require('./geminiClient');
-const { withCacheBreak } = require('./claudeClient');
+const { withCacheBreak, isClaudeModel, processedImageSize, imageLimits } = require('./claudeClient');
 const claudeRoles = require('./claudeRoles');
 const { preparePages, renderGradedPages, orientationPreview, textLineDirection } = require('./gradingPages');
 
@@ -245,7 +245,42 @@ function inferGroup(short) {
 //  - max_points là điểm GỐC theo biểu điểm; quy đổi về thang = tổng điểm đạt × thang / tổng biểu điểm.
 //    Mẫu số lấy max(tổng max_points các ý, rubric_total AI khai): AI bỏ sót ý nào thì ý đó tính 0 điểm,
 //    KHÔNG phóng điểm lên (chính lỗi "làm 2/4 ý vẫn đủ điểm" trước đây).
+//    NGOẠI LỆ: tổng max_points các ý ĐÚNG BẰNG thang phần AI chấm (giáo viên đặt) → các ý đã phủ đủ thang,
+//    rubric_total lớn hơn là AI khai nhầm (cộng cả câu ngoài bài giao…) → mẫu số = tổng các ý. Trước đây
+//    (12A0, 20/12/2026) 3 câu tự luận 1đ, AI khai rubric_total=4 → 2,75đ bị quy về 2,0đ, cả bài 8,67 thay vì 9,67.
 //  - điểm cuối làm tròn theo bước SCORE_STEP (mặc định 0,25 như giáo viên chấm tay).
+// Claude được xin toạ độ PIXEL (xem claudeClient.toPixelWording) → đổi box_2d / errors / header_boxes về thang
+// 0–1000 theo kích thước ảnh Claude thực sự xử lý (trang k = pages[k-1]). Gemini: giữ nguyên.
+function claudePixelBoxesToNorm(raw, pages, model) {
+  if (!raw || typeof raw !== 'object' || !isClaudeModel(model) || !Array.isArray(pages)) return raw;
+  const dims = (pg) => {
+    const p = pages[Number(pg) - 1];
+    if (!p || !(p.width > 0) || !(p.height > 0)) return null;
+    const [w, h] = processedImageSize(p.width, p.height, imageLimits(model));
+    return { w, h };
+  };
+  const conv = (box, pg) => {
+    const d = dims(pg);
+    if (!d || !Array.isArray(box) || box.length !== 4 || !box.every((v) => Number.isFinite(Number(v)))) return box;
+    const [y1, x1, y2, x2] = box.map(Number);
+    return [y1 / d.h, x1 / d.w, y2 / d.h, x2 / d.w].map((v) => Math.round(Math.max(0, Math.min(1, v)) * 1000));
+  };
+  const out = { ...raw };
+  if (Array.isArray(raw.items)) {
+    out.items = raw.items.map((it) => (it && typeof it === 'object' ? {
+      ...it,
+      box_2d: conv(it.box_2d, it.page),
+      errors: Array.isArray(it.errors) ? it.errors.map((e) => (e && typeof e === 'object' ? { ...e, box_2d: conv(e.box_2d, e.page) } : e)) : it.errors,
+    } : it));
+  }
+  const hb = raw.header_boxes;
+  if (hb && typeof hb === 'object') out.header_boxes = { ...hb, score_box: conv(hb.score_box, hb.page), comment_box: conv(hb.comment_box, hb.page) };
+  return out;
+}
+
+// Các ý AI liệt kê có tổng điểm tối đa đúng bằng thang phần AI chấm → đã đủ ý, không cần rubric_total
+const coversScale = (sumMax, maxScore) => maxScore > 0 && Math.abs(sumMax - maxScore) < 0.01;
+
 function normalizeResult(raw, maxScore, pageCount) {
   const validPage = (p) => Number.isInteger(Number(p)) && Number(p) >= 1 && Number(p) <= pageCount;
   const items = (Array.isArray(raw && raw.items) ? raw.items : [])
@@ -305,7 +340,7 @@ function normalizeResult(raw, maxScore, pageCount) {
   const sumMax = round2(items.reduce((s, it) => s + it.max_points, 0));
   const sumPts = round2(items.reduce((s, it) => s + it.points, 0));
   const rubricTotal = Number(raw && raw.rubric_total) > 0 ? Number(raw.rubric_total) : 0;
-  const denom = Math.max(sumMax, rubricTotal || maxScore);
+  const denom = coversScale(sumMax, maxScore) ? sumMax : Math.max(sumMax, rubricTotal || maxScore);
   let score = maxScore > 0 && denom > 0 ? (sumPts * maxScore) / denom : sumPts;
   const step = Number(process.env.SCORE_STEP) > 0 ? Number(process.env.SCORE_STEP) : 0.25;
   score = round2(Math.round(score / step + 1e-9) * step);
@@ -572,7 +607,8 @@ ${hasAnswerFile ? '\nTài liệu đính kèm ngay sau đây là FILE ĐÁP ÁN /
   const studentParts = (s) => {
     const parts = [];
     const pageLabel = (p) => (multi ? `S${s.idx} – TRANG ${p.index}` : `TRANG ${p.index}`)
-      + (s.pages.length > 1 ? ` (file ${p.file}${p.filePage > 1 || /\.pdf$/i.test(p.file) ? `, trang ${p.filePage}` : ''})` : '');
+      + (s.pages.length > 1 ? ` (file ${p.file}${p.filePage > 1 || /\.pdf$/i.test(p.file) ? `, trang ${p.filePage}` : ''})` : '')
+      + (p.width && p.height ? ` [ảnh ${p.width}×${p.height} px]` : '');
     parts.push({
       text: (multi ? `\n===== HỌC SINH S${s.idx} =====` : '') + s.studentBlock
         + (s.N ? `\nBÀI LÀM CỦA ${multi ? `HỌC SINH S${s.idx}` : 'HỌC SINH'} GỒM ${s.N} TRANG ẢNH, mỗi ảnh có nhãn "${multi ? `S${s.idx} – ` : ''}TRANG k" đứng ngay trước:`
@@ -616,13 +652,13 @@ ${hasAnswerFile ? '\nTài liệu đính kèm ngay sau đây là FILE ĐÁP ÁN /
       opts: { ...genOpts, claudeEffort: claudeRoles.effortFor(role), schema: multi ? GROUP_GRADE_SCHEMA : GRADE_SCHEMA },
     };
   };
-  // JSON trả về → Map(idx học sinh → kết quả đã chuẩn hóa)
+  // JSON trả về → Map(idx học sinh → kết quả đã chuẩn hóa). Claude trả toạ độ PIXEL → đổi về 0–1000 trước.
   const extract = (r, subset) => {
     const out = new Map();
-    if (!multi) { out.set(subset[0].idx, { ...normalizeResult(r.json, maxScore, subset[0].N), model: r.model, raw: r.json }); return out; }
+    if (!multi) { out.set(subset[0].idx, { ...normalizeResult(claudePixelBoxesToNorm(r.json, subset[0].pages, r.model), maxScore, subset[0].N), model: r.model, raw: r.json }); return out; }
     (Array.isArray(r.json && r.json.students) ? r.json.students : []).forEach((x) => {
       const s = subset.find((y) => y.idx === Number(x && x.student));
-      if (s && !out.has(s.idx)) out.set(s.idx, { ...normalizeResult(x, maxScore, s.N), model: r.model, raw: x });
+      if (s && !out.has(s.idx)) out.set(s.idx, { ...normalizeResult(claudePixelBoxesToNorm(x, s.pages, r.model), maxScore, s.N), model: r.model, raw: x });
     });
     return out;
   };
@@ -809,7 +845,7 @@ Trả về JSON theo schema.`,
       };
     }
     const spread = r1 && r2 ? round2(Math.abs(r1.score - r2.score)) : null;
-    const missingItems = final.rubricTotal > 0 && final.sumMax < final.rubricTotal - 0.01;
+    const missingItems = final.rubricTotal > 0 && final.sumMax < final.rubricTotal - 0.01 && !coversScale(final.sumMax, maxScore);
     const reviewFailed = r1 && r2 && !p.reviewSkipped && !p.reviewModel;
     const illegibleItems = final.items.filter((it) => it.illegible).map((it) => ({ short: it.short, page: it.page }));
     const hasIllegible = illegibleItems.length > 0 || final.illegible_pages.length > 0;
@@ -1052,4 +1088,4 @@ function normalizeExtractedKey(parsed, cfg) {
   return out;
 }
 
-module.exports = { gradingScope, liteModels, withRole, gradeSubmission, gradeGroup, verifyPageRotation, extractAnswerKey, generateFeedbackRubric, normalizeResult, gradingModels, strongModels, fallbackModels, preciseModels, BANNED_MODELS };
+module.exports = { claudePixelBoxesToNorm, coversScale, gradingScope, liteModels, withRole, gradeSubmission, gradeGroup, verifyPageRotation, extractAnswerKey, generateFeedbackRubric, normalizeResult, gradingModels, strongModels, fallbackModels, preciseModels, BANNED_MODELS };

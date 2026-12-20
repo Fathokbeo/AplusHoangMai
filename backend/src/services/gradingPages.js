@@ -165,6 +165,15 @@ async function withImageSlot(fn) {
 async function preparePagesRaw(filePaths) {
   const pages = [];
   const add = (file, filePage, canvas) => {
+    // Vừa giới hạn ảnh của Claude (tầng độ phân giải cao) → Claude không tự thu nhỏ ảnh, toạ độ pixel nó trả khớp
+    // đúng kích thước trang ghi ở nhãn (vd trang vuông 2000×2000 → 1932×1932)
+    const [fw, fh] = require('./claudeClient').processedImageSize(canvas.width, canvas.height);
+    if (fw < canvas.width || fh < canvas.height) {
+      const c2 = createCanvas(fw, fh);
+      c2.getContext('2d').drawImage(canvas, 0, 0, fw, fh);
+      canvas.width = 1; canvas.height = 1;
+      canvas = c2;
+    }
     // dHash trang (phát hiện ảnh chép/chụp lại) — tính trước khi thu canvas về 1×1
     let dhash = null;
     try { dhash = require('./copyCheck').dhashFromCanvas(canvas); } catch { dhash = null; }
@@ -736,13 +745,21 @@ async function renderGradedPages(pages, final, opts = {}) {
 
       const detailSize = Math.max(16, Math.round(fsScore * 0.8));
       const detailMaxW = Math.min(W * 0.48, Math.max(360, W - 40));
-      let curY = circPos.y + circH + 10;
-      for (const raw of [detailStr, missNoBoxStr].filter(Boolean)) {
-        for (const ln of wrapText(g, raw, detailSize, detailMaxW)) {
-          const lm = measurePen(g, ln, detailSize);
-          const pos = placeText(ln, detailSize, W - lm.w - 20, curY, false);
-          curY = Math.max(curY + lm.h + 8, pos.y + pos.h + 8);
-        }
+      // Đặt CẢ KHỐI dòng chi tiết làm 1 (trước đây mỗi dòng tìm chỗ riêng → dòng sau bị đẩy lên đầu trang, nằm TRÊN
+      // dòng trước, đọc thành "0,5 + C15: 0 = 5,75 → 7,67/10" rời khỏi "TN: … + C14:"). Các dòng căn phải trong khối.
+      const lines = [detailStr, missNoBoxStr].filter(Boolean).flatMap((raw) => wrapText(g, raw, detailSize, detailMaxW));
+      if (lines.length) {
+        const ms = lines.map((ln) => measurePen(g, ln, detailSize));
+        const gap = 8;
+        const blockW = Math.min(W - 8, Math.max(...ms.map((m) => m.w)));
+        const blockH = ms.reduce((a, m) => a + m.h, 0) + gap * (lines.length - 1);
+        const pos = findSpot(inkMap, W, H, blockW, blockH, W - blockW - 20, circPos.y + circH + 10, placed);
+        placed.push({ x: pos.x, y: pos.y, w: blockW, h: blockH });
+        let y = pos.y;
+        lines.forEach((ln, i) => {
+          drawPenText(g, ln, pos.x + blockW - ms[i].w, y, detailSize, false);
+          y += ms[i].h + gap;
+        });
       }
     }
 
