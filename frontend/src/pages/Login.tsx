@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import type { FormEvent } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
-import { Lock, User, Eye, EyeOff } from 'lucide-react';
+import { ArrowLeft, Lock, User, Eye, EyeOff } from 'lucide-react';
 import { toast } from '../components/Toast';
 
 export default function Login() {
@@ -63,7 +63,7 @@ export default function Login() {
         }}>
           {/* Logo */}
           <div style={{ textAlign: 'center', marginBottom: '1.5rem' }}>
-            <img src="/logo.jpg" alt="Logo" style={{ height: 80, borderRadius: 12, objectFit: 'contain', display: 'block', margin: '0 auto 12px' }} />
+            <img src="/logo.jpg" alt="APLUS Hoàng Mai" style={{ height: 80, borderRadius: 12, objectFit: 'contain', display: 'block', margin: '0 auto 12px' }} />
             <h1 style={{ color: 'white', fontWeight: 800, fontSize: '1.4rem', margin: '0 0 4px' }}>
               APLUS HOÀNG MAI
             </h1>
@@ -81,11 +81,14 @@ export default function Login() {
 
           <form onSubmit={handleSubmit}>
             <div className="form-group">
-              <label className="label" style={{ color: 'rgba(255,255,255,0.7)' }}>Tên đăng nhập</label>
+              <label className="label" htmlFor="login-username" style={{ color: 'rgba(255,255,255,0.7)' }}>Tên đăng nhập</label>
               <div style={{ position: 'relative' }}>
                 <User size={16} style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: '#999' }} />
                 <input
+                  id="login-username"
                   className="input"
+                  autoCapitalize="none"
+                  spellCheck={false}
                   style={{ paddingLeft: 36, background: 'rgba(255,255,255,0.08)', border: usernameError ? '1px solid #EF5350' : '1px solid rgba(255,255,255,0.15)', color: 'white' }}
                   placeholder="Nhập tên đăng nhập"
                   value={username}
@@ -99,13 +102,14 @@ export default function Login() {
             </div>
 
             <div className="form-group">
-              <label className="label" style={{ color: 'rgba(255,255,255,0.7)' }}>Mật khẩu</label>
+              <label className="label" htmlFor="login-password" style={{ color: 'rgba(255,255,255,0.7)' }}>Mật khẩu</label>
               <div style={{ position: 'relative' }}>
                 <Lock size={16} style={{ position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)', color: '#999' }} />
                 <input
+                  id="login-password"
                   className="input"
                   type={showPw ? 'text' : 'password'}
-                  style={{ paddingLeft: 36, paddingRight: 40, background: 'rgba(255,255,255,0.08)', border: passwordError ? '1px solid #EF5350' : '1px solid rgba(255,255,255,0.15)', color: 'white' }}
+                  style={{ paddingLeft: 36, paddingRight: 46, background: 'rgba(255,255,255,0.08)', border: passwordError ? '1px solid #EF5350' : '1px solid rgba(255,255,255,0.15)', color: 'white' }}
                   placeholder="Nhập mật khẩu"
                   value={password}
                   onChange={(e) => { setPassword(e.target.value); if (passwordError) setPasswordError(''); }}
@@ -114,7 +118,9 @@ export default function Login() {
                 <button
                   type="button"
                   onClick={() => setShowPw(!showPw)}
-                  style={{ position: 'absolute', right: 10, top: '50%', transform: 'translateY(-50%)', background: 'none', border: 'none', cursor: 'pointer', color: '#999', display: 'flex', alignItems: 'center' }}
+                  aria-label={showPw ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                  title={showPw ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
+                  style={{ position: 'absolute', right: 2, top: 0, bottom: 0, width: 42, background: 'none', border: 'none', cursor: 'pointer', color: '#BBB', display: 'flex', alignItems: 'center', justifyContent: 'center' }}
                 >
                   {showPw ? <EyeOff size={16} /> : <Eye size={16} />}
                 </button>
@@ -134,8 +140,11 @@ export default function Login() {
             </button>
           </form>
 
-          <p style={{ textAlign: 'center', color: 'rgba(255,255,255,0.3)', fontSize: '0.75rem', marginTop: '1.25rem', marginBottom: 0 }}>
-            © 2024 Trung Tâm Giáo Dục APLUS Hoàng Mai
+          <Link to="/" style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, marginTop: '0.75rem', minHeight: 40, color: 'rgba(255,255,255,0.75)', fontSize: '0.86rem', textDecoration: 'none' }}>
+            <ArrowLeft size={15} /> Về trang chủ
+          </Link>
+          <p style={{ textAlign: 'center', color: 'rgba(255,255,255,0.55)', fontSize: '0.75rem', marginTop: '0.5rem', marginBottom: 0 }}>
+            © {new Date().getFullYear()} Trung Tâm Giáo Dục APLUS Hoàng Mai
           </p>
         </div>
       </div>

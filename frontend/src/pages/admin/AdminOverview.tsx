@@ -4,6 +4,7 @@ import api from '../../lib/api';
 import { useAuth } from '../../contexts/AuthContext';
 import { Users, BookOpen, School, GraduationCap, ClipboardList, FileCheck, ChevronRight, ClipboardCheck, Sparkles, Image, UserCog, LayoutTemplate, Phone, Trophy, Bot, BookMarked } from 'lucide-react';
 import TeachingOverview from '../../components/TeachingOverview';
+import useIsMobile from '../../lib/useIsMobile';
 import { greeting, todayLabel, SectionHeader, EmptyState } from '../../components/overviewUi';
 
 // Trang "Tổng quan" của admin: số liệu toàn trung tâm, thao tác nhanh, danh sách lớp và khóa học.
@@ -24,6 +25,7 @@ const QUICK_ACTIONS = [
 
 export default function AdminOverview() {
   const { user } = useAuth();
+  const isMobile = useIsMobile();
   const [stats, setStats] = useState<any>(null);
   const [courses, setCourses] = useState<any[] | null>(null);
   const [summary, setSummary] = useState(' ');
@@ -51,14 +53,14 @@ export default function AdminOverview() {
     <section>
       <SectionHeader title="Thao tác nhanh" />
       {/* Lối tắt tới mọi chức năng quản lý */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(190px, 1fr))', gap: 10 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, minmax(0, 1fr))' : 'repeat(auto-fill, minmax(190px, 1fr))', gap: isMobile ? 8 : 10 }}>
         {QUICK_ACTIONS.map(({ to, label, icon: Icon, color, bg }) => (
-          <Link key={to} to={to} className="card" style={{ padding: '0.8rem 0.9rem', display: 'flex', alignItems: 'center', gap: 10, textDecoration: 'none' }}>
+          <Link key={to} to={to} className="card" style={{ padding: isMobile ? '0.6rem 0.65rem' : '0.8rem 0.9rem', display: 'flex', alignItems: 'center', gap: isMobile ? 8 : 10, textDecoration: 'none' }}>
             <span style={{ width: 36, height: 36, borderRadius: 10, background: bg, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
               <Icon size={18} color={color} />
             </span>
-            <span style={{ fontWeight: 600, fontSize: '0.88rem', color: '#1A1A2E', flex: 1, minWidth: 0 }}>{label}</span>
-            <ChevronRight size={15} color="#CCC" />
+            <span style={{ fontWeight: 600, fontSize: isMobile ? '0.8rem' : '0.88rem', lineHeight: 1.3, color: '#1A1A2E', flex: 1, minWidth: 0 }}>{label}</span>
+            {!isMobile && <ChevronRight size={15} color="#CCC" />}
           </Link>
         ))}
       </div>
@@ -88,9 +90,9 @@ export default function AdminOverview() {
               </>
             );
             return link ? (
-              <Link key={label} to={link} className="stat-card" style={{ textDecoration: 'none', flex: '1 1 180px' }}>{body}</Link>
+              <Link key={label} to={link} className="stat-card" style={{ textDecoration: 'none' }}>{body}</Link>
             ) : (
-              <div key={label} className="stat-card" style={{ flex: '1 1 180px' }}>{body}</div>
+              <div key={label} className="stat-card">{body}</div>
             );
           })}
         </div>
@@ -101,7 +103,7 @@ export default function AdminOverview() {
       {/* Khóa học: bấm để vào khóa */}
       {courses && (
         <section style={{ marginTop: '2rem' }}>
-          <SectionHeader title="Khóa học của tôi" count={courses.length}
+          <SectionHeader title="Khóa học" count={courses.length}
             action={<Link to="/admin/courses" style={{ fontSize: '0.85rem', color: '#C62828', fontWeight: 600, textDecoration: 'none' }}>Quản lý</Link>} />
           {courses.length === 0 ? (
             <EmptyState icon={<BookOpen size={30} />} title="Chưa có khóa học nào" text="Tạo khóa học trong mục Khóa học." />

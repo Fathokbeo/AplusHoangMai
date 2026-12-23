@@ -1,6 +1,7 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, Link, useSearchParams } from 'react-router-dom';
 import api from '../../lib/api';
+import { useAuth } from '../../contexts/AuthContext';
 import { smartBackClick } from '../../lib/smartBack';
 import { buildContentSections } from '../../lib/classContent';
 import VideoPlayer from '../../components/VideoPlayer';
@@ -11,6 +12,7 @@ import { gradedPageUrls } from '../../lib/gradedPages';
 import SubmitHomeworkView from '../../components/SubmitHomeworkView';
 import { type StudentAnswers } from '../../components/PartsSolver';
 import useIsMobile from '../../lib/useIsMobile';
+import useActiveTabInView from '../../lib/useActiveTabInView';
 import { toast } from '../../components/Toast';
 import { parsePartsConfig, hasObjectiveParts, hasEssay, emptyStudentAnswers, PART_LABELS, PART_ORDER, type PartKey, parseHsaConfig, emptyHsaStudentAnswers, type HsaConfig, formatRemainingMs, formatDeadlineRemaining } from '../../lib/homeworkParts';
 import { parseAttachments, isViewableFile } from '../../lib/attachments';
@@ -22,8 +24,18 @@ import {
   ChevronDown, ChevronRight, ChevronUp, Trophy, Star, Paperclip, Download, UserCog, Phone, Calendar, Timer
 } from 'lucide-react';
 
-// Khóa lưu tạm đáp án đang làm dở của 1 bài, để không mất khi lỡ thoát ra giữa chừng.
-const draftKey = (hwId: number) => `homework_draft_${hwId}`;
+// Khóa lưu tạm đáp án đang làm dở của 1 bài theo từng học sinh, tránh lộ bài khi dùng chung máy.
+const draftKey = (userId: number | string | undefined, hwId: number) =>
+  userId != null ? `homework_draft_${userId}_${hwId}` : null;
+
+function formatDueDate(iso: string): string {
+  const d = new Date(iso);
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  const dd = String(d.getDate()).padStart(2, '0');
+  const mo = String(d.getMonth() + 1).padStart(2, '0');
+  return `${hh}:${mm} ${dd}/${mo}/${d.getFullYear()}`;
+}
 
 // Danh sách URL các file đã nộp (hỗ trợ cũ: 1 file, mới: nhiều file dạng JSON)
 function submittedFileUrls(hw: any): string[] {
@@ -36,19 +48,23 @@ function submittedFileUrls(hw: any): string[] {
 export default function StudentClassDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
+  const { user } = useAuth();
   const [cls, setCls] = useState<any>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const reqRef = useRef(0);
   const [searchParams] = useSearchParams();
   type Tab = 'content' | 'todo' | 'assistants' | 'ranking';
   // Mở thẳng một bài tập qua ?hw=<id> (vd bấm vào "Kết quả mới" ở trang Tổng quát): mở chương chứa bài,
   // mở sẵn phần "Chi tiết" điểm rồi cuộn tới bài đó
   const focusHwId = Number(searchParams.get('hw')) || null;
+  const tabParam = searchParams.get('tab');
   const [flashHwId, setFlashHwId] = useState<number | null>(null);
   // Mở thẳng một tab qua ?tab=… (vd từ "Việc cần làm" ở trang Tổng quát)
   const [activeTab, setActiveTab] = useState<Tab>(() => {
     if (focusHwId) return 'content';
-    const t = searchParams.get('tab');
-    return t === 'todo' || t === 'assistants' || t === 'ranking' ? t : 'content';
+    return tabParam === 'todo' || tabParam === 'assistants' || tabParam === 'ranking' ? tabParam : 'content';
   });
+  const tabsRef = useActiveTabInView(cls ? activeTab : null);
   const [scheduleAssistantId, setScheduleAssistantId] = useState<number | null>(null);
   const [expandedChapters, setExpandedChapters] = useState<Set<string>>(new Set());
   // Danh sách bài giảng/bài tập nào (theo key "<chương>-lessons"/"-homework") đang được bung ra trong 1 chương —
@@ -76,7 +92,28 @@ export default function StudentClassDetail() {
   const [outsideTick, setOutsideTick] = useState(() => Date.now());
   const isMobile = useIsMobile();
 
-  useEffect(() => { fetchClass(); }, [id]);
+  useEffect(() => {
+    if (focusHwId) setActiveTab('content');
+    else setActiveTab(tabParam === 'todo' || tabParam === 'assistants' || tabParam === 'ranking' ? tabParam : 'content');
+  }, [id, tabParam, focusHwId]);
+
+  useEffect(() => {
+    setCls(null);
+    setLoadError(null);
+    setSubmitModal(false);
+    setSubmitting(null);
+    setViewLessonModal(false);
+    setViewingLesson(null);
+    setSolutionVideo(null);
+    setViewFiles(null);
+    setScheduleAssistantId(null);
+    setOpenGradeDetails(new Set());
+    setExpandedSections(new Set());
+    setGradingEta({});
+    fetchClass(false);
+    return () => { reqRef.current += 1; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [id]);
 
   // Bài chưa phân chương hiện thẳng ngoài, không có khung chương để bấm mở — mở sẵn 2 mục cho dễ thấy.
   useEffect(() => {
@@ -88,8 +125,9 @@ export default function StudentClassDetail() {
   useEffect(() => {
     const pending = cls?.homework?.some((hw: any) => hw.submission_id && (hw.score === null || hw.showing_best) && (hw.grading_status === 'pending' || hw.grading_status === 'grading'));
     if (!pending) return;
-    const t = setInterval(fetchClass, 8000);
+    const t = setInterval(() => fetchClass(true), 8000);
     return () => clearInterval(t);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cls]);
 
   useEffect(() => {
@@ -124,9 +162,22 @@ export default function StudentClassDetail() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [cls?.id, focusHwId]);
 
-  const fetchClass = async () => {
-    const { data } = await api.get(`/student/my-classes/${id}`);
-    setCls(data);
+  const fetchClass = async (silent = false) => {
+    const seq = ++reqRef.current;
+    if (!silent) setLoadError(null);
+    try {
+      const { data } = await api.get(`/student/my-classes/${id}`);
+      if (seq !== reqRef.current) return;
+      setCls(data);
+      setLoadError(null);
+    } catch (err: any) {
+      if (seq !== reqRef.current) return;
+      if (!silent) {
+        const msg = err.response?.data?.message || 'Không thể tải thông tin lớp học';
+        setLoadError(msg);
+        toast.error(msg);
+      }
+    }
   };
 
   const openSubmit = (hw: any) => {
@@ -137,7 +188,8 @@ export default function StudentClassDetail() {
     if (hw.structured_answers) { try { prev = JSON.parse(hw.structured_answers); } catch { /* ignore */ } }
     // Ưu tiên đáp án đang làm dở lưu tạm trên máy (nếu có) — tránh mất bài khi lỡ thoát ra
     let draft: any = null;
-    const draftRaw = localStorage.getItem(draftKey(hw.id));
+    const dk = draftKey(user?.id, hw.id);
+    const draftRaw = dk ? localStorage.getItem(dk) : null;
     if (draftRaw) { try { draft = JSON.parse(draftRaw); } catch { /* ignore */ } }
 
     if (hw.exam_type === 'hsa') {
@@ -167,19 +219,21 @@ export default function StudentClassDetail() {
       // Cập nhật lại danh sách bài tập để ghi nhận lượt làm mới (attempt_started_at) ngay lập tức —
       // nếu không, lỡ thoát ra mà chưa nộp thì nút ngoài danh sách vẫn hiện "Làm lại" như cũ (dữ liệu cũ
       // từ lần tải trang trước, chưa biết đã có lượt làm đang dở) thay vì "Tiếp tục làm bài".
-      fetchClass();
+      fetchClass(true);
     } catch (err: any) {
       toast.error(err.response?.data?.message || 'Không thể bắt đầu làm bài');
-      fetchClass();
+      fetchClass(true);
     }
   };
 
   // Tự lưu tạm đáp án đang điền để không mất khi lỡ thoát ra giữa chừng
   useEffect(() => {
     if (!submitModal || !submitting) return;
+    const dk = draftKey(user?.id, submitting.id);
+    if (!dk) return;
     const draft = submitting.exam_type === 'hsa' ? { hsa: hsaAnswers } : studentAnswers;
-    localStorage.setItem(draftKey(submitting.id), JSON.stringify(draft));
-  }, [studentAnswers, hsaAnswers, submitModal, submitting]);
+    localStorage.setItem(dk, JSON.stringify(draft));
+  }, [studentAnswers, hsaAnswers, submitModal, submitting, user?.id]);
 
   // Thêm file vào danh sách (gộp với file đã chọn, loại trùng tên+kích thước)
   const addFiles = (incoming: FileList | File[]) => {
@@ -208,9 +262,10 @@ export default function StudentClassDetail() {
       const { data } = await api.post(`/homework/${submitting.id}/submit`, body);
       toast.success(data.grading_note ? `${data.message}\n${data.grading_note}` : data.message);
       if (data.next_grading_at) setGradingEta((m) => ({ ...m, [submitting.id]: data.next_grading_at }));
-      localStorage.removeItem(draftKey(submitting.id));
+      const dk = draftKey(user?.id, submitting.id);
+      if (dk) localStorage.removeItem(dk);
       setSubmitModal(false);
-      fetchClass();
+      fetchClass(true);
     } catch (err: any) {
       toast.error(err.response?.data?.message || 'Lỗi nộp bài');
     } finally {
@@ -218,6 +273,15 @@ export default function StudentClassDetail() {
     }
   };
 
+  if (loadError && !cls) return (
+    <div className="card" style={{ padding: '2rem', textAlign: 'center', maxWidth: 480, margin: '2rem auto' }}>
+      <div style={{ color: '#C62828', fontWeight: 600, marginBottom: 12 }}>{loadError}</div>
+      <div style={{ display: 'flex', gap: 8, justifyContent: 'center' }}>
+        <button className="btn btn-primary btn-sm" onClick={() => fetchClass(false)}>Tải lại</button>
+        <button className="btn btn-ghost btn-sm" onClick={() => navigate('/student')}>Quay lại</button>
+      </div>
+    </div>
+  );
   if (!cls) return <div style={{ padding: '2rem', textAlign: 'center', color: '#999' }}>Đang tải...</div>;
 
   const chapters: any[] = cls.chapters || [];
@@ -321,7 +385,7 @@ export default function StudentClassDetail() {
 
             <div style={{ display: 'flex', gap: '4px 14px', flexWrap: 'wrap', fontSize: '0.78rem', color: '#888' }}>
               <span style={metaItem}>Thang điểm: {hw.max_score}</span>
-              {hw.due_date && <span style={metaItem}><Clock size={12} /> HH: {new Date(hw.due_date).toLocaleString('vi-VN')}</span>}
+              {hw.due_date && <span style={metaItem}><Clock size={12} /> Hạn nộp: {formatDueDate(hw.due_date)}</span>}
               {hasAttemptLimit && <span style={metaItem}><Upload size={12} /> Lượt nộp: {hw.max_attempts - hw.attempts_left}/{hw.max_attempts}</span>}
             </div>
             {hw.exam_type === 'hsa' ? (() => {
@@ -606,7 +670,7 @@ export default function StudentClassDetail() {
     <div className="fade-in">
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, marginBottom: '1.5rem' }}>
-        <Link to="/student" onClick={smartBackClick(navigate)} title="Quay lại trang trước" style={{ color: '#888', textDecoration: 'none', marginTop: 4 }}>
+        <Link to="/student" onClick={smartBackClick(navigate)} title="Quay lại trang trước" aria-label="Quay lại trang trước" style={{ color: '#888', textDecoration: 'none', marginTop: 4 }}>
           <ChevronLeft size={18} />
         </Link>
         <div>
@@ -619,8 +683,8 @@ export default function StudentClassDetail() {
       </div>
 
       {/* Điểm TB + xếp hạng THÁNG NÀY (reset theo tháng; bài quá hạn chưa nộp tính 0 điểm) */}
-      <div style={{ display: 'flex', gap: 12, marginBottom: '1.5rem', flexWrap: 'wrap' }}>
-        <div className="card" style={{ flex: '1 1 180px', display: 'flex', alignItems: 'center', gap: 12, padding: '0.9rem 1.1rem' }}>
+      <div className="stat-grid" style={{ marginBottom: '1.5rem' }}>
+        <div className="card" style={{ display: 'flex', alignItems: 'center', gap: isMobile ? 8 : 12, padding: isMobile ? '0.75rem' : '0.9rem 1.1rem' }}>
           <div style={{ width: 42, height: 42, borderRadius: 10, background: '#FFF3E0', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
             <Star size={20} color="#E65100" />
           </div>
@@ -629,12 +693,12 @@ export default function StudentClassDetail() {
             <div style={{ fontSize: '0.76rem', color: '#888' }}>Điểm TB tháng này</div>
           </div>
         </div>
-        <div className="card" style={{ flex: '1 1 180px', display: 'flex', alignItems: 'center', gap: 12, padding: '0.9rem 1.1rem' }}>
+        <div className="card" style={{ display: 'flex', alignItems: 'center', gap: isMobile ? 8 : 12, padding: isMobile ? '0.75rem' : '0.9rem 1.1rem' }}>
           <div style={{ width: 42, height: 42, borderRadius: 10, background: '#F3E5F5', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
             <Trophy size={20} color="#6A1B9A" />
           </div>
           <div>
-            <div style={{ fontSize: '1.25rem', fontWeight: 800, color: '#6A1B9A', lineHeight: 1.1 }}>
+            <div style={{ fontSize: isMobile ? '1.1rem' : '1.25rem', fontWeight: 800, color: '#6A1B9A', lineHeight: 1.1, whiteSpace: 'nowrap' }}>
               {cls.my_rank ? <>Hạng {cls.my_rank}<span style={{ fontSize: '0.8rem', color: '#bbb', fontWeight: 600 }}>/{cls.rank_total}</span></> : '—'}
             </div>
             <div style={{ fontSize: '0.76rem', color: '#888' }}>Xếp hạng tháng này</div>
@@ -643,15 +707,15 @@ export default function StudentClassDetail() {
       </div>
 
       {/* Tabs: Nội dung / Bài tập cần làm / Trợ giảng / Xếp hạng */}
-      <div style={{ display: 'flex', gap: 4, background: '#F5F5F5', padding: 4, borderRadius: 10, marginBottom: '1.25rem', width: isMobile ? '100%' : 'fit-content', flexWrap: 'wrap' }}>
+      <div ref={tabsRef} className="tab-strip" style={{ display: 'flex', gap: 4, background: '#F5F5F5', padding: 4, borderRadius: 10, marginBottom: '1.25rem', width: isMobile ? '100%' : 'fit-content' }}>
         {[
           { key: 'content' as const, label: 'Nội dung', icon: Layers },
           { key: 'todo' as const, label: `Bài tập cần làm (${todoHomework.length})`, icon: ClipboardList },
           { key: 'assistants' as const, label: `Trợ giảng (${cls.assistants?.length || 0})`, icon: UserCog },
           { key: 'ranking' as const, label: 'Xếp hạng', icon: Trophy },
         ].map(({ key, label, icon: Icon }) => (
-          <button key={key} onClick={() => setActiveTab(key)} className="btn"
-            style={{ background: activeTab === key ? 'white' : 'transparent', boxShadow: activeTab === key ? '0 2px 6px rgba(0,0,0,0.08)' : 'none', color: activeTab === key ? '#C62828' : '#888', border: 'none', gap: 6 }}>
+          <button key={key} onClick={() => setActiveTab(key)} aria-current={activeTab === key} className="btn"
+            style={{ background: activeTab === key ? 'white' : 'transparent', boxShadow: activeTab === key ? '0 2px 6px rgba(0,0,0,0.08)' : 'none', color: activeTab === key ? '#C62828' : '#888', border: 'none', gap: 6, whiteSpace: 'nowrap', flexShrink: 0 }}>
             <Icon size={15} />{label}
           </button>
         ))}

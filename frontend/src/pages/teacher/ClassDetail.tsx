@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import api from '../../lib/api';
-import { smartBackClick } from '../../lib/smartBack';
+import { smartBackClick, canGoBackInApp } from '../../lib/smartBack';
 import { buildContentSections, chapterSubject, existingSectionTitles, sectionKey, type ChapterSubject } from '../../lib/classContent';
 import Modal from '../../components/Modal';
 import VideoPlayer from '../../components/VideoPlayer';
@@ -11,6 +11,7 @@ import MonthlySummary from '../../components/MonthlySummary';
 import PartsEditor from '../../components/PartsEditor';
 import HsaEditor from '../../components/HsaEditor';
 import useIsMobile from '../../lib/useIsMobile';
+import useActiveTabInView from '../../lib/useActiveTabInView';
 import { toast } from '../../components/Toast';
 import { sortByVietnameseName, matchesNameSearch, normalizeVietnamese } from '../../lib/vietnameseName';
 import { parseAttachments, isViewableFile } from '../../lib/attachments';
@@ -63,8 +64,12 @@ export default function ClassDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
   const [cls, setCls] = useState<any>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [allStudents, setAllStudents] = useState<any[]>([]);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const reqIdRef = useRef(0);
   const [activeTab, setActiveTab] = useState<'students' | 'content' | 'assistants' | 'ranking' | 'summary'>('content');
+  const tabsRef = useActiveTabInView(cls ? activeTab : null);
   const [lessonModal, setLessonModal] = useState(false);
   const [editingLesson, setEditingLesson] = useState<any>(null);
   const [hwModal, setHwModal] = useState(false);
@@ -122,7 +127,23 @@ export default function ClassDetail() {
   const [allAssistants, setAllAssistants] = useState<any[]>([]);
   const [existingAssistantSearch, setExistingAssistantSearch] = useState('');
   const [selectedAssistantId, setSelectedAssistantId] = useState('');
-  useEffect(() => { fetchClass(); }, [id]);
+  useEffect(() => {
+    let cancelled = false;
+    const reqId = ++reqIdRef.current;
+    setCls(null);
+    setLoadError(null);
+    setSelectedIds(new Set());
+    api.get(`/teacher/classes/${id}`)
+      .then(({ data }) => {
+        if (cancelled || reqId !== reqIdRef.current) return;
+        setCls(data);
+      })
+      .catch((err) => {
+        if (cancelled || reqId !== reqIdRef.current) return;
+        setLoadError(err.response?.data?.message || 'Không tải được thông tin lớp học');
+      });
+    return () => { cancelled = true; };
+  }, [id]);
 
   // Khi mở lớp: nếu lớp chưa dùng chương thì mở sẵn nhóm "Chưa phân chương", còn lại để thu gọn
   useEffect(() => {
@@ -131,19 +152,37 @@ export default function ClassDetail() {
   }, [cls?.id]);
 
   const fetchClass = async () => {
-    const { data } = await api.get(`/teacher/classes/${id}`);
-    setCls(data);
-    setSelectedIds(new Set()); // bỏ chọn sau mỗi lần tải lại
+    const reqId = ++reqIdRef.current;
+    setLoadError(null);
+    try {
+      const { data } = await api.get(`/teacher/classes/${id}`);
+      if (reqId !== reqIdRef.current) return;
+      setCls(data);
+      setSelectedIds(new Set()); // bỏ chọn sau mỗi lần tải lại
+    } catch (err: any) {
+      if (reqId !== reqIdRef.current) return;
+      const msg = err.response?.data?.message || 'Không tải được thông tin lớp học';
+      if (!cls) setLoadError(msg);
+      else toast.error(msg);
+    }
   };
 
   const fetchAllStudents = async () => {
-    const { data } = await api.get('/teacher/all-students');
-    setAllStudents(data);
+    try {
+      const { data } = await api.get('/teacher/all-students');
+      setAllStudents(data);
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không tải được danh sách học sinh');
+    }
   };
 
   const fetchAllAssistants = async () => {
-    const { data } = await api.get('/teacher/all-assistants', { params: { exclude_class_id: id } });
-    setAllAssistants(data);
+    try {
+      const { data } = await api.get('/teacher/all-assistants', { params: { exclude_class_id: id } });
+      setAllAssistants(data);
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không tải được danh sách trợ giảng');
+    }
   };
 
   // Add/remove student
@@ -157,6 +196,7 @@ export default function ClassDetail() {
   };
 
   const addStudent = async () => {
+    if (loading) return;
     setLoading(true);
     try {
       if (addMode === 'new') {
@@ -182,9 +222,13 @@ export default function ClassDetail() {
 
   const removeStudent = async (studentId: number, name: string) => {
     if (!confirm(`Xóa học sinh "${name}" khỏi lớp?`)) return;
-    await api.delete(`/teacher/classes/${id}/students/${studentId}`);
-    toast.success('Đã xóa học sinh');
-    fetchClass();
+    try {
+      await api.delete(`/teacher/classes/${id}/students/${studentId}`);
+      toast.success('Đã xóa học sinh');
+      fetchClass();
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không xóa được học sinh khỏi lớp');
+    }
   };
 
   const toggleRevealStudentPw = (sid: number) => setRevealedStudentPw((prev) => {
@@ -219,6 +263,7 @@ export default function ClassDetail() {
 
   // Xóa hàng loạt: HS chỉ thuộc lớp này bị xóa hẳn (tài khoản + dữ liệu); HS còn lớp khác chỉ gỡ khỏi lớp.
   const bulkDeleteStudents = async () => {
+    if (bulkDeleting) return;
     const ids = [...selectedIds];
     if (ids.length === 0) return;
     if (!confirm(
@@ -226,12 +271,15 @@ export default function ClassDetail() {
       `• Học sinh CHỈ thuộc lớp này sẽ bị XÓA VĨNH VIỄN: tài khoản + toàn bộ bài nộp/dữ liệu (để tiết kiệm dữ liệu).\n` +
       `• Học sinh còn học lớp khác chỉ bị gỡ khỏi lớp này.\n\nKhông thể khôi phục.`
     )) return;
+    setBulkDeleting(true);
     try {
       const { data } = await api.post(`/teacher/classes/${id}/students/bulk-delete`, { student_ids: ids });
       toast.success(data.message || 'Đã xóa');
       fetchClass();
     } catch (err: any) {
-      toast.error(err.response?.data?.message || 'Lỗi');
+      toast.error(err.response?.data?.message || 'Không xóa được danh sách học sinh');
+    } finally {
+      setBulkDeleting(false);
     }
   };
 
@@ -306,6 +354,7 @@ export default function ClassDetail() {
   };
 
   const importExcel = async () => {
+    if (loading) return;
     const valid = excelRows.filter((r) => !r.error);
     if (valid.length === 0) { toast.error('Không có dòng hợp lệ để tạo'); return; }
     setLoading(true);
@@ -364,6 +413,7 @@ export default function ClassDetail() {
   };
 
   const saveChapter = async () => {
+    if (loading) return;
     if (!chapterForm.title) { toast.error('Cần tên chương'); return; }
     setLoading(true);
     try {
@@ -385,9 +435,13 @@ export default function ClassDetail() {
 
   const deleteChapter = async (chapterId: number) => {
     if (!confirm('Xóa chương này? Bài giảng và bài tập trong chương sẽ chuyển về "Chưa phân chương" (không bị xóa).')) return;
-    await api.delete(`/teacher/chapters/${chapterId}`);
-    toast.success('Đã xóa chương');
-    fetchClass();
+    try {
+      await api.delete(`/teacher/chapters/${chapterId}`);
+      toast.success('Đã xóa chương');
+      fetchClass();
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không xóa được chương');
+    }
   };
 
   // Trợ giảng CRUD
@@ -412,6 +466,7 @@ export default function ClassDetail() {
   };
 
   const saveAssistant = async () => {
+    if (loading) return;
     if (!editingAssistant && assistantAddMode === 'existing') {
       if (!selectedAssistantId) { toast.error('Chọn trợ giảng'); return; }
       setLoading(true);
@@ -460,9 +515,13 @@ export default function ClassDetail() {
       `Các lớp khác của trợ giảng này không bị ảnh hưởng. ` +
       `Nếu họ không còn dạy lớp nào khác thì hồ sơ (ảnh, thông tin, lịch làm việc) sẽ bị xóa hẳn.`
     )) return;
-    await api.delete(`/teacher/classes/${id}/assistants/${a.id}`);
-    toast.success('Đã gỡ trợ giảng khỏi lớp');
-    fetchClass();
+    try {
+      await api.delete(`/teacher/classes/${id}/assistants/${a.id}`);
+      toast.success('Đã gỡ trợ giảng khỏi lớp');
+      fetchClass();
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không gỡ được trợ giảng');
+    }
   };
 
   const saveAssistantSchedule = async (assistantId: number, schedule: AssistantSchedule) => {
@@ -498,6 +557,7 @@ export default function ClassDetail() {
   };
 
   const saveLesson = async () => {
+    if (loading) return;
     if (!lessonForm.title) { toast.error('Cần tiêu đề bài giảng'); return; }
     setLoading(true);
     try {
@@ -555,9 +615,13 @@ export default function ClassDetail() {
 
   const deleteLesson = async (lessonId: number) => {
     if (!confirm('Xóa bài giảng này?')) return;
-    await api.delete(`/teacher/lessons/${lessonId}`);
-    toast.success('Đã xóa');
-    fetchClass();
+    try {
+      await api.delete(`/teacher/lessons/${lessonId}`);
+      toast.success('Đã xóa');
+      fetchClass();
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không xóa được bài giảng');
+    }
   };
 
   // Homework CRUD — truyền chapterId để form chọn sẵn chương (nút + ở từng chương)
@@ -596,6 +660,7 @@ export default function ClassDetail() {
   };
 
   const saveHw = async () => {
+    if (loading) return;
     if (!hwForm.title) { toast.error('Cần tiêu đề bài tập'); return; }
     setLoading(true);
     try {
@@ -627,11 +692,26 @@ export default function ClassDetail() {
 
   const deleteHw = async (hwId: number) => {
     if (!confirm('Xóa bài tập này?')) return;
-    await api.delete(`/homework/${hwId}`);
-    toast.success('Đã xóa');
-    fetchClass();
+    try {
+      await api.delete(`/homework/${hwId}`);
+      toast.success('Đã xóa');
+      fetchClass();
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không xóa được bài tập');
+    }
   };
 
+  if (loadError && !cls) {
+    return (
+      <div className="card" style={{ padding: '2rem', textAlign: 'center', margin: '1rem auto', maxWidth: 460 }}>
+        <div style={{ color: '#C62828', fontWeight: 600, marginBottom: 14 }}>{loadError}</div>
+        <div style={{ display: 'flex', justifyContent: 'center', gap: 10 }}>
+          <button className="btn btn-primary btn-sm" onClick={fetchClass}>Tải lại</button>
+          <button className="btn btn-ghost btn-sm" onClick={() => (canGoBackInApp() ? navigate(-1) : navigate('/teacher'))}>Quay lại</button>
+        </div>
+      </div>
+    );
+  }
   if (!cls) return <div style={{ padding: '2rem', color: '#999', textAlign: 'center' }}>Đang tải...</div>;
 
   const chapters: any[] = cls.chapters || [];
@@ -683,12 +763,12 @@ export default function ClassDetail() {
     const docCount = atts.filter((a) => a.kind !== 'answer').length;
     const ansCount = atts.filter((a) => a.kind === 'answer').length;
     return (
-      <div key={l.id} className="card" style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '1rem 1.25rem' }}>
+      <div key={l.id} className="card" style={{ display: 'flex', alignItems: 'center', gap: 12, padding: '1rem 1.25rem', flexWrap: 'wrap' }}>
         <div style={{ width: 36, height: 36, background: '#E3F2FD', borderRadius: 8, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
           <span style={{ fontWeight: 700, color: '#1565C0', fontSize: '0.9rem' }}>{i + 1}</span>
         </div>
-        <div style={{ flex: 1 }}>
-          <div style={{ fontWeight: 600, fontSize: '0.95rem' }}>{l.title}</div>
+        <div style={{ flex: '1 1 180px', minWidth: 0 }}>
+          <div style={{ fontWeight: 600, fontSize: '0.95rem', wordBreak: 'break-word' }}>{l.title}</div>
           {l.description && <div style={{ fontSize: '0.8rem', color: '#888', marginTop: 2 }}>{l.description}</div>}
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 }}>
             {l.video_url && (
@@ -701,14 +781,14 @@ export default function ClassDetail() {
             {ansCount > 0 && <span className="badge badge-green"><FileText size={10} style={{ marginRight: 3 }} />Đáp án BT ×{ansCount}</span>}
           </div>
         </div>
-        <div style={{ display: 'flex', gap: 6 }}>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginLeft: 'auto' }}>
           {(l.video_url || atts.length > 0) && (
             <button className="btn btn-secondary btn-sm" onClick={() => { setViewingLesson(l); setViewLessonModal(true); }}>
               <Eye size={13} /> Xem
             </button>
           )}
-          <button className="btn btn-ghost btn-sm btn-icon" onClick={() => openEditLesson(l)}><Edit size={14} /></button>
-          <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} onClick={() => deleteLesson(l.id)}><Trash2 size={14} /></button>
+          <button className="btn btn-ghost btn-sm btn-icon" title="Sửa bài giảng" aria-label="Sửa bài giảng" onClick={() => openEditLesson(l)}><Edit size={14} /></button>
+          <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} title="Xóa bài giảng" aria-label="Xóa bài giảng" onClick={() => deleteLesson(l.id)}><Trash2 size={14} /></button>
         </div>
       </div>
     );
@@ -716,12 +796,12 @@ export default function ClassDetail() {
 
   const renderHomeworkCard = (h: any, i: number) => (
     <div key={h.id} className="card" style={{ padding: '1rem 1.25rem' }}>
-      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12 }}>
+      <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, flexWrap: 'wrap' }}>
         <div style={{ width: 36, height: 36, background: '#F3E5F5', borderRadius: 8, display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
           <span style={{ fontWeight: 700, color: '#6A1B9A', fontSize: '0.9rem' }}>{i + 1}</span>
         </div>
-        <div style={{ flex: 1 }}>
-          <div style={{ fontWeight: 700, fontSize: '0.95rem', marginBottom: 4 }}>{h.title}</div>
+        <div style={{ flex: '1 1 180px', minWidth: 0 }}>
+          <div style={{ fontWeight: 700, fontSize: '0.95rem', marginBottom: 4, wordBreak: 'break-word' }}>{h.title}</div>
           {h.description && <div style={{ fontSize: '0.82rem', color: '#888', marginBottom: 8 }}>{h.description}</div>}
           <div style={{ display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: '0.78rem', color: '#888' }}>
             <span>Thang điểm: <strong style={{ color: '#1A1A2E' }}>{h.max_score}</strong></span>
@@ -733,10 +813,10 @@ export default function ClassDetail() {
             {partBadges(h.parts_config)}
           </div>
         </div>
-        <div style={{ display: 'flex', gap: 6 }}>
+        <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', marginLeft: 'auto' }}>
           <Link to={`/teacher/homework/${h.id}`} className="btn btn-secondary btn-sm"><Eye size={13} /> Xem bài</Link>
-          <button className="btn btn-ghost btn-sm btn-icon" onClick={() => openEditHw(h)}><Edit size={14} /></button>
-          <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} onClick={() => deleteHw(h.id)}><Trash2 size={14} /></button>
+          <button className="btn btn-ghost btn-sm btn-icon" title="Sửa bài tập" aria-label="Sửa bài tập" onClick={() => openEditHw(h)}><Edit size={14} /></button>
+          <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} title="Xóa bài tập" aria-label="Xóa bài tập" onClick={() => deleteHw(h.id)}><Trash2 size={14} /></button>
         </div>
       </div>
     </div>
@@ -759,8 +839,8 @@ export default function ClassDetail() {
           </div>
           {group.chapter && (
             <div style={{ display: 'flex', gap: 6 }} onClick={(e) => e.stopPropagation()}>
-              <button className="btn btn-ghost btn-sm btn-icon" onClick={() => openEditChapter(group.chapter)}><Edit size={14} /></button>
-              <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} onClick={() => deleteChapter(group.chapter.id)}><Trash2 size={14} /></button>
+              <button className="btn btn-ghost btn-sm btn-icon" title="Sửa chương" aria-label="Sửa chương" onClick={() => openEditChapter(group.chapter)}><Edit size={14} /></button>
+              <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} title="Xóa chương" aria-label="Xóa chương" onClick={() => deleteChapter(group.chapter.id)}><Trash2 size={14} /></button>
             </div>
           )}
         </div>
@@ -775,6 +855,7 @@ export default function ClassDetail() {
                 <BookOpen size={14} color="#1565C0" /><span style={{ fontWeight: 700, fontSize: '0.85rem' }}>Bài giảng ({lc})</span>
                 <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#1565C0', border: '1px dashed #90CAF9' }}
                   title={group.chapter ? `Thêm bài giảng vào "${group.chapter.title}"` : 'Thêm bài giảng (chưa phân chương)'}
+                  aria-label={group.chapter ? `Thêm bài giảng vào "${group.chapter.title}"` : 'Thêm bài giảng'}
                   onClick={(e) => { e.stopPropagation(); openCreateLesson(group.chapter?.id); }}>
                   <Plus size={14} />
                 </button>
@@ -789,6 +870,7 @@ export default function ClassDetail() {
                 <ClipboardList size={14} color="#6A1B9A" /><span style={{ fontWeight: 700, fontSize: '0.85rem' }}>Bài tập ({hc})</span>
                 <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#6A1B9A', border: '1px dashed #CE93D8' }}
                   title={group.chapter ? `Thêm bài tập vào "${group.chapter.title}"` : 'Thêm bài tập (chưa phân chương)'}
+                  aria-label={group.chapter ? `Thêm bài tập vào "${group.chapter.title}"` : 'Thêm bài tập'}
                   onClick={(e) => { e.stopPropagation(); openCreateHw(group.chapter?.id); }}>
                   <Plus size={14} />
                 </button>
@@ -819,7 +901,7 @@ export default function ClassDetail() {
     <div className="fade-in">
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, marginBottom: '1.5rem' }}>
-        <Link to={cls.course_id_ref ? `/teacher/courses/${cls.course_id_ref}` : '/teacher'} onClick={smartBackClick(navigate)} title="Quay lại trang trước" style={{ color: '#888', textDecoration: 'none', display: 'flex', alignItems: 'center', marginTop: 4 }}>
+        <Link to={cls.course_id_ref ? `/teacher/courses/${cls.course_id_ref}` : '/teacher'} onClick={smartBackClick(navigate)} title="Quay lại trang trước" aria-label="Quay lại trang trước" style={{ color: '#888', textDecoration: 'none', display: 'flex', alignItems: 'center', marginTop: 4 }}>
           <ChevronLeft size={18} />
         </Link>
         <div style={{ flex: 1 }}>
@@ -832,9 +914,9 @@ export default function ClassDetail() {
       </div>
 
       {/* Tabs */}
-      <div style={{ display: 'flex', gap: 4, background: '#F5F5F5', padding: 4, borderRadius: 10, marginBottom: '1.5rem', width: isMobile ? '100%' : 'fit-content', flexWrap: 'wrap' }}>
+      <div ref={tabsRef} className="tab-strip" style={{ gap: 4, background: '#F5F5F5', padding: 4, borderRadius: 10, marginBottom: '1.5rem', width: isMobile ? '100%' : 'fit-content' }}>
         {tabs.map(({ key, label, icon: Icon }) => (
-          <button key={key} onClick={() => setActiveTab(key as any)} className="btn"
+          <button key={key} onClick={() => setActiveTab(key as any)} aria-current={activeTab === key} className="btn"
             style={{ background: activeTab === key ? 'white' : 'transparent', boxShadow: activeTab === key ? '0 2px 6px rgba(0,0,0,0.08)' : 'none', color: activeTab === key ? '#C62828' : '#888', border: 'none', gap: 6 }}>
             <Icon size={15} />{label}
           </button>
@@ -855,8 +937,8 @@ export default function ClassDetail() {
                 onChange={(e) => setStudentSearch(e.target.value)}
               />
             </div>
-            <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
-              <button className="btn btn-outline btn-sm" onClick={() => setShowStudentPw(!showStudentPw)} title={showStudentPw ? 'Ẩn tất cả mật khẩu' : 'Hiện tất cả mật khẩu'}>
+            <div className="action-grid" style={{ width: isMobile ? '100%' : undefined }}>
+              <button className="btn btn-outline" onClick={() => setShowStudentPw(!showStudentPw)} title={showStudentPw ? 'Ẩn tất cả mật khẩu' : 'Hiện tất cả mật khẩu'}>
                 {showStudentPw ? <EyeOff size={15} /> : <Eye size={15} />} {showStudentPw ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}
               </button>
               <button className="btn btn-secondary" onClick={openExcelModal} title="Tạo tài khoản hàng loạt từ file Excel">
@@ -866,9 +948,9 @@ export default function ClassDetail() {
             </div>
           </div>
 
-          <div style={{ fontSize: '0.72rem', color: '#aaa', marginTop: -6, marginBottom: 12 }}>
+          {!isMobile && <div style={{ fontSize: '0.72rem', color: '#888', marginTop: -6, marginBottom: 12 }}>
             {studentSearch ? 'Xóa ô tìm kiếm để kéo thả sắp xếp lại thứ tự học sinh.' : 'Kéo biểu tượng ⠿ ở đầu mỗi dòng để sắp xếp lại thứ tự học sinh.'}
-          </div>
+          </div>}
 
           {/* Thanh thao tác hàng loạt */}
           {selectedIds.size > 0 && (
@@ -876,15 +958,22 @@ export default function ClassDetail() {
               <span style={{ fontSize: '0.88rem', color: '#C62828', fontWeight: 600 }}>Đã chọn {selectedIds.size} học sinh</span>
               <div style={{ display: 'flex', gap: 8 }}>
                 <button className="btn btn-ghost btn-sm" onClick={() => setSelectedIds(new Set())}>Bỏ chọn</button>
-                <button className="btn btn-primary btn-sm" style={{ background: '#C62828' }} onClick={bulkDeleteStudents}>
-                  <Trash2 size={14} /> Xóa {selectedIds.size} học sinh
+                <button className="btn btn-primary btn-sm" style={{ background: '#C62828' }} onClick={bulkDeleteStudents} disabled={bulkDeleting}>
+                  <Trash2 size={14} /> {bulkDeleting ? 'Đang xóa...' : `Xóa ${selectedIds.size} học sinh`}
                 </button>
               </div>
             </div>
           )}
 
+          {/* Điện thoại: bảng thành thẻ nên đặt ô "chọn tất cả" riêng ở đây */}
+          {visibleStudents.length > 0 && (
+            <label className="mobile-select-all">
+              <input type="checkbox" checked={allVisibleSelected} onChange={toggleSelectAllStudents} style={{ width: 18, height: 18 }} /> Chọn tất cả ({visibleStudents.length})
+            </label>
+          )}
+
           <div className="table-wrap">
-            <table>
+            <table className="table-cards">
               <thead><tr>
                 <th style={{ width: 28 }}></th>
                 <th style={{ width: 40 }}>
@@ -906,31 +995,31 @@ export default function ClassDetail() {
                       draggedStudentId.current = null;
                     }}
                     style={selectedIds.has(s.id) ? { background: '#FFF8F8' } : undefined}>
-                    <td style={{ textAlign: 'center', cursor: studentSearch ? 'default' : 'grab' }}
+                    <td className="tc-hide" style={{ textAlign: 'center', cursor: studentSearch ? 'default' : 'grab' }}
                       title={studentSearch ? 'Xóa ô tìm kiếm để kéo thả sắp xếp' : 'Kéo để đổi vị trí'}>
                       <GripVertical size={14} color={studentSearch ? '#e0e0e0' : '#bbb'} />
                     </td>
-                    <td>
-                      <input type="checkbox" checked={selectedIds.has(s.id)} onChange={() => toggleStudentSelect(s.id)} style={{ cursor: 'pointer', width: 16, height: 16 }} />
+                    <td className="tc-check">
+                      <input type="checkbox" checked={selectedIds.has(s.id)} onChange={() => toggleStudentSelect(s.id)} aria-label={`Chọn ${s.full_name}`} style={{ cursor: 'pointer', width: 16, height: 16 }} />
                     </td>
-                    <td style={{ color: '#999' }}>{i + 1}</td>
-                    <td><strong>{s.full_name}</strong></td>
-                    <td style={{ color: '#888', fontFamily: 'monospace' }}>{s.username}</td>
-                    <td style={{ fontFamily: 'monospace', color: '#555' }}>
+                    <td className="tc-hide" style={{ color: '#999' }}>{i + 1}</td>
+                    <td className="tc-main"><strong>{s.full_name}</strong></td>
+                    <td data-label="Tên đăng nhập" style={{ color: '#888', fontFamily: 'monospace' }}>{s.username}</td>
+                    <td data-label="Mật khẩu" style={{ fontFamily: 'monospace', color: '#555' }}>
                       {s.plain_password ? (
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                           <span>{pwRevealed ? s.plain_password : '••••••'}</span>
                           {!showStudentPw && (
-                            <button className="btn btn-ghost btn-sm btn-icon" style={{ padding: 2 }} onClick={() => toggleRevealStudentPw(s.id)} title={pwRevealed ? 'Ẩn' : 'Hiện'}>
+                            <button className="btn btn-ghost btn-sm btn-icon" style={{ padding: 2 }} onClick={() => toggleRevealStudentPw(s.id)} title={pwRevealed ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'} aria-label={pwRevealed ? 'Ẩn mật khẩu' : 'Hiện mật khẩu'}>
                               {pwRevealed ? <EyeOff size={13} /> : <Eye size={13} />}
                             </button>
                           )}
                         </span>
                       ) : <span style={{ color: '#bbb' }}>—</span>}
                     </td>
-                    <td style={{ color: '#888' }}>{s.parent_phone || '—'}</td>
-                    <td>
-                      <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} title="Gỡ khỏi lớp" onClick={() => removeStudent(s.id, s.full_name)}>
+                    <td data-label="Số điện thoại" style={{ color: '#888' }}>{s.parent_phone || '—'}</td>
+                    <td className="tc-actions">
+                      <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} title="Gỡ khỏi lớp" aria-label="Gỡ học sinh khỏi lớp" onClick={() => removeStudent(s.id, s.full_name)}>
                         <UserMinus size={14} />
                       </button>
                     </td>
@@ -952,7 +1041,7 @@ export default function ClassDetail() {
       {/* Content tab: danh sách chương → mở chương ra mới thấy bài giảng & bài tập */}
       {activeTab === 'content' && (
         <div>
-          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8, marginBottom: 12, flexWrap: 'wrap' }}>
+          <div className="action-grid" style={{ justifyContent: isMobile ? undefined : 'flex-end', marginBottom: 12 }}>
             <button className="btn btn-secondary" onClick={openCreateChapter}><Layers size={15} /> Thêm chương</button>
             <button className="btn btn-secondary" onClick={() => openCreateLesson()}><BookOpen size={15} /> Thêm bài giảng</button>
             <button className="btn btn-primary" onClick={() => openCreateHw()}><ClipboardList size={15} /> Thêm bài tập</button>
@@ -999,11 +1088,11 @@ export default function ClassDetail() {
               {cls.assistants.map((a: any) => (
                 <div key={a.id} style={{ background: 'white', borderRadius: 14, overflow: 'hidden', boxShadow: '0 2px 12px rgba(0,0,0,0.08)', textAlign: 'center', position: 'relative' }}>
                   <div style={{ position: 'absolute', top: 8, right: 8, display: 'flex', gap: 4, zIndex: 1 }}>
-                    <button onClick={() => openEditAssistant(a)} title="Sửa"
+                    <button onClick={() => openEditAssistant(a)} title="Sửa trợ giảng" aria-label="Sửa trợ giảng"
                       style={{ width: 28, height: 28, borderRadius: '50%', background: 'rgba(255,255,255,0.9)', border: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', boxShadow: '0 1px 4px rgba(0,0,0,0.25)' }}>
                       <Edit size={13} color="#555" />
                     </button>
-                    <button onClick={() => deleteAssistant(a)} title="Xóa"
+                    <button onClick={() => deleteAssistant(a)} title="Gỡ trợ giảng khỏi lớp" aria-label="Gỡ trợ giảng khỏi lớp"
                       style={{ width: 28, height: 28, borderRadius: '50%', background: 'rgba(255,255,255,0.9)', border: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', boxShadow: '0 1px 4px rgba(0,0,0,0.25)' }}>
                       <Trash2 size={13} color="#C62828" />
                     </button>
@@ -1326,7 +1415,7 @@ export default function ClassDetail() {
                     <div key={i} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.8rem', background: '#F1F8E9', borderRadius: 6, padding: '0.35rem 0.55rem' }}>
                       <FileText size={13} color="#2E7D32" style={{ flexShrink: 0 }} />
                       <span style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#2E7D32', fontWeight: 600 }}>{f.name}</span>
-                      <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} title="Bỏ file này"
+                      <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} title="Bỏ file này" aria-label="Bỏ file này"
                         onClick={() => setLessonFiles((prev) => ({ ...prev, [kind]: prev[kind].filter((_, k) => k !== i) }))}>
                         <X size={13} />
                       </button>
@@ -1352,7 +1441,7 @@ export default function ClassDetail() {
                   {isViewableFile(a.file)
                     ? <button className="btn btn-ghost btn-sm" onClick={() => setViewFiles([`/uploads/lessons/${a.file}`])}><Eye size={13} /> Xem</button>
                     : <a className="btn btn-ghost btn-sm" href={`/uploads/lessons/${a.file}`} download={a.name}><Download size={13} /> Tải</a>}
-                  <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} title="Xóa file"
+                  <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} title="Xóa file" aria-label="Xóa file"
                     onClick={() => { if (confirm(`Xóa file "${a.name}"?`)) deleteAttachment(a.file); }}>
                     <Trash2 size={13} />
                   </button>
@@ -1554,7 +1643,7 @@ export default function ClassDetail() {
                     {a.name} <span className={`badge ${a.cls}`} style={{ marginLeft: 6 }}>{a.replacing ? 'Sẽ được thay' : a.badge}</span>
                   </span>
                   <button className="btn btn-ghost btn-sm" onClick={() => setViewFiles([`/uploads/homework/${a.file}`])}><Eye size={13} /> Xem</button>
-                  <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} title="Xóa file"
+                  <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} title="Xóa file" aria-label="Xóa file"
                     onClick={() => { if (confirm(`Xóa file "${a.name}"?`)) deleteHwFile(a.kind); }}>
                     <Trash2 size={13} />
                   </button>

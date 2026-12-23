@@ -20,6 +20,9 @@ const { studentView } = require('../services/penaltyView');
 
 router.use(authMiddleware);
 
+// Chương gửi lên phải thuộc đúng lớp; không thì coi như chưa xếp chương
+const chapterInClass = (db, chapterId, classId) => (chapterId && db.prepare('SELECT id FROM chapters WHERE id=? AND class_id=?').get(chapterId, classId)?.id) || null;
+
 function rmHomeworkFile(name) {
   if (!name) return;
   const f = path.join(__dirname, '../../uploads/homework', name);
@@ -85,7 +88,7 @@ router.post(
       req.files?.pdf_file?.[0]?.filename || null,
       req.files?.answer_file?.[0]?.filename || null,
       due_date || null, answer_visible_date || null, finalMax,
-      grading_note || null, chapter_id || null, solution_video_url || null,
+      grading_note || null, chapterInClass(db, chapter_id, cls.id), solution_video_url || null,
       partsJson, parseInt(hw_order) || 0, finalMaxAttempts, examType, hsaJson, finalTimeLimit,
       originalName(req.files?.pdf_file?.[0]), originalName(req.files?.answer_file?.[0])
     );
@@ -112,7 +115,7 @@ router.put(
     if (due_date !== undefined) { sets.push('due_date=?'); vals.push(due_date || null); }
     if (answer_visible_date !== undefined) { sets.push('answer_visible_date=?'); vals.push(answer_visible_date || null); }
     if (grading_note !== undefined) { sets.push('grading_note=?'); vals.push(grading_note || null); }
-    if (chapter_id !== undefined) { sets.push('chapter_id=?'); vals.push(chapter_id || null); }
+    if (chapter_id !== undefined) { sets.push('chapter_id=?'); vals.push(chapterInClass(db, chapter_id, hw.class_id)); }
     if (solution_video_url !== undefined) { sets.push('solution_video_url=?'); vals.push(solution_video_url || null); }
     if (hw_order !== undefined) { sets.push('hw_order=?'); vals.push(parseInt(hw_order) || 0); }
     if (max_attempts !== undefined) {
@@ -216,6 +219,9 @@ router.delete('/homework/:id/files/:kind', requireRole('teacher', 'admin'), (req
 
 router.delete('/homework/:id', requireRole('teacher', 'admin'), (req, res) => {
   const db = getDb();
+  const hw = db.prepare('SELECT h.*,c.teacher_id FROM homework h JOIN classes c ON h.class_id=c.id WHERE h.id=?').get(req.params.id);
+  if (!hw) return res.status(404).json({ message: 'Không tìm thấy' });
+  if (req.user.role === 'teacher' && hw.teacher_id !== req.user.id) return res.status(403).json({ message: 'Forbidden' });
   // Xóa các bài nộp tham chiếu trước (tránh lỗi FOREIGN KEY)
   const subs = db.prepare('SELECT file_path,files,best_attempt,graded_pages FROM submissions WHERE homework_id=?').all(req.params.id);
   subs.forEach(s => {
@@ -230,6 +236,8 @@ router.delete('/homework/:id', requireRole('teacher', 'admin'), (req, res) => {
   db.prepare('DELETE FROM homework_attempts WHERE homework_id=?').run(req.params.id);
   db.prepare('DELETE FROM homework_marks WHERE homework_id=?').run(req.params.id);
   db.prepare('DELETE FROM homework WHERE id=?').run(req.params.id);
+  rmHomeworkFile(hw.pdf_file);
+  rmHomeworkFile(hw.answer_file);
   res.json({ message: 'Đã xóa' });
 });
 
@@ -239,6 +247,7 @@ router.get('/homework/:id', (req, res) => {
   const hw = db.prepare('SELECT h.*,c.teacher_id,c.title class_title,c.custom_student_order FROM homework h JOIN classes c ON h.class_id=c.id WHERE h.id=?').get(req.params.id);
   if (!hw) return res.status(404).json({ message: 'Không tìm thấy' });
   delete hw.feedback_rubric; // nội bộ, không hiển thị trên web dù giáo viên hay học sinh
+  if (req.user.role === 'teacher' && hw.teacher_id !== req.user.id) return res.status(403).json({ message: 'Bạn không phụ trách lớp này' });
 
   if (req.user.role === 'student') {
     const enrolled = db.prepare('SELECT * FROM class_students WHERE class_id=? AND student_id=?').get(hw.class_id, req.user.id);
@@ -403,7 +412,8 @@ function acceptSubmission(db, { hw, studentId, uploaded, structuredJson, enforce
   // Nhận bài NGAY, không chờ chấm. Việc chấm AI chạy nền (có thử lại nếu lỗi).
   if (aiGrade) enqueue(submissionId);
 
-  const sub = db.prepare('SELECT * FROM submissions WHERE id=?').get(submissionId);
+  // Chỉ trả phần học sinh cần biết — điểm lần trước, điểm thô, nhận xét… là dữ liệu nội bộ
+  const sub = db.prepare('SELECT id,homework_id,student_id,file_path,files,structured_answers,submitted_at,grading_status,submit_count FROM submissions WHERE id=?').get(submissionId);
   let message = aiGrade
     ? 'Nộp bài thành công. Hệ thống đang tự động chấm, kết quả sẽ hiển thị sau ít phút.'
     : 'Nộp bài thành công.';
@@ -628,8 +638,17 @@ router.post('/homework/:id/copy-flags/:flagId/unconfirm', requireRole('teacher',
 
 // ── Grade submission (teacher/admin) ──────────────────────────────────
 router.put('/submissions/:id/grade', requireRole('teacher', 'admin'), (req, res) => {
-  const { score, feedback, lesson, lesson_scope } = req.body;
+  const { feedback, lesson, lesson_scope } = req.body;
   const db = getDb();
+  const target = db.prepare(`SELECT s.grading_status,h.max_score,c.teacher_id FROM submissions s
+    JOIN homework h ON s.homework_id=h.id JOIN classes c ON h.class_id=c.id WHERE s.id=?`).get(req.params.id);
+  if (!target) return res.status(404).json({ message: 'Không tìm thấy bài nộp' });
+  if (req.user.role === 'teacher' && target.teacher_id !== req.user.id) return res.status(403).json({ message: 'Forbidden' });
+  if (target.grading_status === 'grading') return res.status(409).json({ message: 'Bài đang được chấm tự động — thử lại sau ít phút' });
+  const raw = String(req.body.score ?? '').trim().replace(',', '.');
+  const score = Number(raw);
+  const max = target.max_score || 10;
+  if (!raw || !Number.isFinite(score) || score < 0 || score > max) return res.status(400).json({ message: `Điểm phải từ 0 đến ${max}` });
   // Sửa điểm bài AI đã chấm + ghi lý do → lưu vào "sổ kinh nghiệm chấm" để AI chấm đúng hơn ở các lần sau
   const before = db.prepare('SELECT homework_id, score, graded_by_ai FROM submissions WHERE id=?').get(req.params.id);
   if (before && before.graded_by_ai && lesson && String(lesson).trim()) {
@@ -640,8 +659,9 @@ router.put('/submissions/:id/grade', requireRole('teacher', 'admin'), (req, res)
       context: `AI chấm ${before.score ?? '?'} → giáo viên sửa ${score}`,
     });
   }
-  db.prepare('UPDATE submissions SET score=?,raw_score=NULL,penalty_kind=NULL,feedback=?,graded_at=?,graded_by_ai=0 WHERE id=?')
-    .run(score, feedback, new Date().toISOString(), req.params.id);
+  db.prepare(`UPDATE submissions SET score=?,raw_score=NULL,penalty_kind=NULL,feedback=?,graded_at=?,graded_by_ai=0,
+    grading_status=CASE WHEN grading_status IS NULL THEN NULL ELSE 'done' END WHERE id=?`) // đang chờ AI → bỏ khỏi hàng chờ, không để AI ghi đè điểm giáo viên
+    .run(score, feedback ?? null, new Date().toISOString(), req.params.id);
   // Học sinh nộp nhiều lần → giữ lần có điểm cao nhất
   const kept = settleBest(db, req.params.id);
   res.json({ message: kept === 'best' ? 'Đã chấm điểm — lần nộp trước có điểm cao hơn nên được giữ làm điểm chính thức' : 'Đã chấm điểm' });
@@ -690,8 +710,9 @@ router.post('/homework/:id/grade-now', requireRole('teacher', 'admin'), (req, re
 // ── Re-grade with AI (giáo viên bấm chấm lại — chờ kết quả ngay) ─────────
 router.post('/submissions/:id/regrade', requireRole('teacher', 'admin'), async (req, res) => {
   const db = getDb();
-  const sub = db.prepare('SELECT s.*,h.answer_file,h.parts_config,h.exam_type,h.hsa_config FROM submissions s JOIN homework h ON s.homework_id=h.id WHERE s.id=?').get(req.params.id);
+  const sub = db.prepare('SELECT s.*,h.answer_file,h.parts_config,h.exam_type,h.hsa_config,c.teacher_id FROM submissions s JOIN homework h ON s.homework_id=h.id JOIN classes c ON h.class_id=c.id WHERE s.id=?').get(req.params.id);
   if (!sub) return res.status(404).json({ message: 'Không tìm thấy' });
+  if (req.user.role === 'teacher' && sub.teacher_id !== req.user.id) return res.status(403).json({ message: 'Forbidden' });
   if (!needsAiGrading(sub)) return res.status(400).json({ message: 'Bài này không có đáp án để AI chấm' });
   if (submissionFilenames(sub).length === 0 && !sub.structured_answers) return res.status(400).json({ message: 'Học sinh chưa nộp bài' });
 

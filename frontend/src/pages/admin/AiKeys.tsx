@@ -51,7 +51,7 @@ export default function AiKeys() {
   const [testing, setTesting] = useState(false);
   const [tests, setTests] = useState<Record<string, { ok: boolean; message: string }>>({});
 
-  const load = () => api.get('/admin/ai-keys').then((r) => setData(r.data)).catch(() => toast.error('Không tải được danh sách key'));
+  const load = () => api.get('/admin/ai-keys').then((r) => setData(r.data)).catch((err: any) => toast.error(err.response?.data?.message || 'Không tải được danh sách key'));
   useEffect(() => {
     load();
     const t = setInterval(load, 30_000); // trạng thái hết lượt / dùng lại được thay đổi theo thời gian
@@ -59,6 +59,7 @@ export default function AiKeys() {
   }, []);
 
   const add = async () => {
+    if (saving) return;
     if (!text.trim()) { toast.error('Dán ít nhất 1 key'); return; }
     setSaving(true);
     try {
@@ -72,31 +73,60 @@ export default function AiKeys() {
   };
 
   const toggle = async (k: KeyRow) => {
-    await api.put(`/admin/ai-keys/${k.id}`, { active: !k.active });
-    load();
+    try {
+      await api.put(`/admin/ai-keys/${k.id}`, { active: !k.active });
+      load();
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không thể cập nhật trạng thái key');
+    }
   };
 
   const remove = async (k: KeyRow) => {
     if (!confirm(`Xoá key ${k.masked}${k.label ? ` (${k.label})` : ''}? Không hoàn tác được.`)) return;
-    await api.delete(`/admin/ai-keys/${k.id}`);
-    toast.success('Đã xoá key');
-    load();
+    try {
+      await api.delete(`/admin/ai-keys/${k.id}`);
+      toast.success('Đã xoá key');
+      load();
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không thể xóa key');
+    }
   };
 
   // ── Sổ kinh nghiệm chấm AI (giáo viên dạy AI qua các lần sửa điểm + admin thêm kinh nghiệm chung) ──
   const [lessons, setLessons] = useState<any[] | null>(null);
   const [newLesson, setNewLesson] = useState('');
-  const loadLessons = () => api.get('/admin/ai-lessons').then((r) => setLessons(r.data)).catch(() => setLessons([]));
+  const [savingLesson, setSavingLesson] = useState(false);
+  const loadLessons = () => api.get('/admin/ai-lessons')
+    .then((r) => setLessons(r.data))
+    .catch((err: any) => {
+      toast.error(err.response?.data?.message || 'Không tải được sổ kinh nghiệm');
+      setLessons([]);
+    });
   useEffect(() => { loadLessons(); }, []);
   const addLesson = async () => {
+    if (savingLesson) return;
     if (newLesson.trim().length < 4) { toast.error('Nhập nội dung kinh nghiệm'); return; }
+    setSavingLesson(true);
     try { await api.post('/admin/ai-lessons', { lesson: newLesson }); setNewLesson(''); toast.success('Đã thêm'); loadLessons(); }
     catch (e: any) { toast.error(e?.response?.data?.message || 'Không thêm được'); }
+    finally { setSavingLesson(false); }
   };
-  const toggleLesson = async (l: any) => { await api.put(`/ai-lessons/${l.id}`, { active: !l.active }); loadLessons(); };
+  const toggleLesson = async (l: any) => {
+    try {
+      await api.put(`/ai-lessons/${l.id}`, { active: !l.active });
+      loadLessons();
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không thể cập nhật kinh nghiệm');
+    }
+  };
   const deleteLesson = async (l: any) => {
     if (!confirm('Xoá kinh nghiệm này? AI sẽ không áp dụng nó nữa.')) return;
-    await api.delete(`/ai-lessons/${l.id}`); loadLessons();
+    try {
+      await api.delete(`/ai-lessons/${l.id}`);
+      loadLessons();
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không thể xóa kinh nghiệm');
+    }
   };
 
   const testAll = async () => {
@@ -150,24 +180,26 @@ export default function AiKeys() {
             )}
           </div>
           {Object.keys(usage.models).length > 0 && (
-            <table style={{ marginTop: 8, fontSize: '0.78rem', borderCollapse: 'collapse' }}>
-              <thead>
-                <tr style={{ color: '#888' }}>
-                  <th style={{ textAlign: 'left', padding: '2px 12px 2px 0' }}>Model</th>
-                  <th style={{ textAlign: 'right', padding: '2px 12px 2px 0' }}>Lượt</th>
-                  <th style={{ textAlign: 'right', padding: '2px 0' }}>Thành công</th>
-                </tr>
-              </thead>
-              <tbody>
-                {Object.entries(usage.models).sort((a, b) => b[1].calls - a[1].calls).map(([m, c]) => (
-                  <tr key={m} title={errorDetail(c) || 'Không có lỗi'}>
-                    <td style={{ padding: '2px 12px 2px 0' }}><code>{m}</code></td>
-                    <td style={{ textAlign: 'right', padding: '2px 12px 2px 0' }}>{c.calls}</td>
-                    <td style={{ textAlign: 'right', padding: '2px 0', color: c.ok < c.calls ? '#E65100' : '#2E7D32' }}>{c.ok}</td>
+            <div className="table-wrap" style={{ marginTop: 8 }}>
+              <table style={{ fontSize: '0.78rem', borderCollapse: 'collapse' }}>
+                <thead>
+                  <tr style={{ color: '#888' }}>
+                    <th style={{ textAlign: 'left', padding: '2px 12px 2px 0' }}>Model</th>
+                    <th style={{ textAlign: 'right', padding: '2px 12px 2px 0' }}>Lượt</th>
+                    <th style={{ textAlign: 'right', padding: '2px 0' }}>Thành công</th>
                   </tr>
-                ))}
-              </tbody>
-            </table>
+                </thead>
+                <tbody>
+                  {Object.entries(usage.models).sort((a, b) => b[1].calls - a[1].calls).map(([m, c]) => (
+                    <tr key={m} title={errorDetail(c) || 'Không có lỗi'}>
+                      <td style={{ padding: '2px 12px 2px 0' }}><code>{m}</code></td>
+                      <td style={{ textAlign: 'right', padding: '2px 12px 2px 0' }}>{c.calls}</td>
+                      <td style={{ textAlign: 'right', padding: '2px 0', color: c.ok < c.calls ? '#E65100' : '#2E7D32' }}>{c.ok}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
           )}
         </div>
       )}
@@ -270,10 +302,10 @@ export default function AiKeys() {
                     <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end' }}>
                       {k.source === 'db' && k.id != null ? (
                         <>
-                          <button className="btn btn-ghost btn-sm btn-icon" onClick={() => toggle(k)} title={k.active ? 'Tạm tắt key' : 'Bật lại key'}>
+                          <button className="btn btn-ghost btn-sm btn-icon" onClick={() => toggle(k)} title={k.active ? 'Tạm tắt key' : 'Bật lại key'} aria-label={k.active ? 'Tạm tắt key' : 'Bật lại key'}>
                             {k.active ? <EyeOff size={14} /> : <Eye size={14} />}
                           </button>
-                          <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} onClick={() => remove(k)} title="Xoá key"><Trash2 size={14} /></button>
+                          <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} onClick={() => remove(k)} title="Xóa key" aria-label="Xóa key"><Trash2 size={14} /></button>
                         </>
                       ) : <span style={{ fontSize: '0.72rem', color: '#aaa' }}>Sửa trong .env</span>}
                     </div>
@@ -301,7 +333,7 @@ export default function AiKeys() {
         <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}>
           <input className="input" style={{ flex: '1 1 320px' }} placeholder="Vd: Bài hình vẽ tay không cần đúng tỉ lệ, chỉ cần đúng quan hệ các điểm"
             value={newLesson} onChange={(e) => setNewLesson(e.target.value)} />
-          <button className="btn btn-primary" onClick={addLesson}><Plus size={15} /> Thêm cho mọi bài</button>
+          <button className="btn btn-primary" onClick={addLesson} disabled={savingLesson}><Plus size={15} /> {savingLesson ? 'Đang thêm...' : 'Thêm cho mọi bài'}</button>
         </div>
         {lessons === null ? <div style={{ color: '#999' }}>Đang tải...</div> : lessons.length === 0 ? (
           <div style={{ color: '#999', fontSize: '0.85rem' }}>Chưa có kinh nghiệm nào.</div>
@@ -313,13 +345,13 @@ export default function AiKeys() {
                   {l.lesson}
                   <div style={{ fontSize: '0.72rem', color: '#999', marginTop: 2 }}>
                     {l.homework_id ? `Chỉ bài: ${l.homework_title || `#${l.homework_id}`}` : 'Mọi bài tập'} · {l.created_by_name || '—'}
-                    {l.context ? ` · ${l.context}` : ''} · {new Date(l.created_at + 'Z').toLocaleDateString('vi-VN')}
+                    {l.context ? ` · ${l.context}` : ''} · {new Date(String(l.created_at).replace(' ', 'T') + (String(l.created_at).endsWith('Z') ? '' : 'Z')).toLocaleDateString('vi-VN')}
                   </div>
                 </div>
-                <button className="btn btn-ghost btn-sm btn-icon" onClick={() => toggleLesson(l)} title={l.active ? 'Tạm tắt' : 'Bật lại'}>
+                <button className="btn btn-ghost btn-sm btn-icon" onClick={() => toggleLesson(l)} title={l.active ? 'Tạm tắt kinh nghiệm' : 'Bật lại kinh nghiệm'} aria-label={l.active ? 'Tạm tắt kinh nghiệm' : 'Bật lại kinh nghiệm'}>
                   {l.active ? <EyeOff size={14} /> : <Eye size={14} />}
                 </button>
-                <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} onClick={() => deleteLesson(l)} title="Xoá"><Trash2 size={14} /></button>
+                <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} onClick={() => deleteLesson(l)} title="Xóa kinh nghiệm" aria-label="Xóa kinh nghiệm"><Trash2 size={14} /></button>
               </div>
             ))}
           </div>

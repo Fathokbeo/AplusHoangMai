@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import api from '../../lib/api';
 import { canGoBackInApp } from '../../lib/smartBack';
@@ -16,15 +16,30 @@ export default function TeacherCourseDetail() {
   const [editing, setEditing] = useState<any>(null);
   const [form, setForm] = useState({ title: '', description: '' });
   const [loading, setLoading] = useState(false);
+  const reqIdRef = useRef(0);
 
-  useEffect(() => { fetchCourse(); }, [courseId]);
+  useEffect(() => {
+    let cancelled = false;
+    const reqId = ++reqIdRef.current;
+    setCourse(null);
+    api.get(`/teacher/courses/${courseId}`)
+      .then(({ data }) => { if (!cancelled && reqId === reqIdRef.current) setCourse(data); })
+      .catch((err) => {
+        if (cancelled || reqId !== reqIdRef.current) return;
+        toast.error(err.response?.data?.message || 'Không thể tải khóa học');
+        navigate('/teacher');
+      });
+    return () => { cancelled = true; };
+  }, [courseId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const fetchCourse = async () => {
+    const reqId = ++reqIdRef.current;
     try {
       const { data } = await api.get(`/teacher/courses/${courseId}`);
-      setCourse(data);
-    } catch {
-      toast.error('Không thể tải khóa học');
+      if (reqId === reqIdRef.current) setCourse(data);
+    } catch (err: any) {
+      if (reqId !== reqIdRef.current) return;
+      toast.error(err.response?.data?.message || 'Không thể tải khóa học');
       navigate('/teacher');
     }
   };
@@ -42,6 +57,7 @@ export default function TeacherCourseDetail() {
   };
 
   const saveClass = async () => {
+    if (loading) return;
     if (!form.title) { toast.error('Cần tiêu đề lớp học'); return; }
     setLoading(true);
     try {
@@ -69,9 +85,13 @@ export default function TeacherCourseDetail() {
       `Học sinh CHỈ thuộc lớp này sẽ bị XÓA VĨNH VIỄN (tài khoản + dữ liệu) để tiết kiệm dữ liệu; ` +
       `học sinh còn học lớp khác chỉ bị gỡ khỏi lớp này.\nKhông thể khôi phục.`
     )) return;
-    await api.delete(`/teacher/classes/${cls.id}`);
-    toast.success('Đã xóa lớp học');
-    fetchCourse();
+    try {
+      await api.delete(`/teacher/classes/${cls.id}`);
+      toast.success('Đã xóa lớp học');
+      fetchCourse();
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không xóa được lớp học');
+    }
   };
 
   if (!course) return (
@@ -115,7 +135,7 @@ export default function TeacherCourseDetail() {
         </div>
       )}
 
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem' }}>
+      <div className="page-head">
         <h2 style={{ margin: 0, fontSize: '1rem', fontWeight: 700, color: '#1A1A2E' }}>Các lớp học</h2>
         <button className="btn btn-primary btn-sm" onClick={openCreate}>
           <Plus size={14} /> Thêm lớp
@@ -151,10 +171,10 @@ export default function TeacherCourseDetail() {
                     Quản lý <ChevronRight size={13} />
                   </button>
                 </Link>
-                <button className="btn btn-ghost btn-sm btn-icon" onClick={() => openEdit(cls)}>
+                <button className="btn btn-ghost btn-sm btn-icon" onClick={() => openEdit(cls)} title="Sửa lớp học" aria-label="Sửa lớp học">
                   <Edit size={14} />
                 </button>
-                <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} onClick={() => deleteClass(cls)}>
+                <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} onClick={() => deleteClass(cls)} title="Xóa lớp học" aria-label="Xóa lớp học">
                   <Trash2 size={14} />
                 </button>
               </div>

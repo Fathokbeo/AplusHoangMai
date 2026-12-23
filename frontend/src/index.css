@@ -19,6 +19,10 @@
 
 * { box-sizing: border-box; }
 
+/* Biểu tượng nằm CÙNG DÒNG với chữ. Tailwind mặc định svg {display:block} nên "🎓 2 lớp" bị rớt thành 2 dòng.
+   Icon trang trí căn giữa (margin 0 auto) thì vẫn đứng riêng một dòng. */
+svg.lucide:not([style*="0px auto"]) { display: inline-block; vertical-align: -0.2em; flex-shrink: 0; }
+
 body {
   background: #F5F5F5;
   color: #1A1A2E;
@@ -144,6 +148,22 @@ td { padding: 0.7rem 1rem; border-bottom: 1px solid #F0F0F0; font-size: 0.9rem; 
 tbody tr:last-child td { border-bottom: none; }
 tbody tr:hover { background: #FAFAFA; }
 
+/* ── Bố cục dùng chung ────────────────────────────────────── */
+/* Hàng tiêu đề trang + nút thao tác: nút không bao giờ gãy chữ, thiếu chỗ thì cả cụm xuống hàng */
+.page-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px 12px; margin-bottom: 1.25rem; }
+.page-head .page-title { margin-bottom: 0; }
+.page-head .btn { white-space: nowrap; flex-shrink: 0; }
+/* Hàng tab / bộ lọc */
+.tab-strip { display: flex; flex-wrap: wrap; gap: 6px; }
+.tab-strip > * { flex-shrink: 0; white-space: nowrap; }
+/* Thanh lọc: ô tìm kiếm co giãn, các ô chọn rộng theo nội dung */
+.filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+.filter-bar > .filter-search { flex: 1; min-width: 200px; }
+.filter-bar > select.input { width: auto; min-width: 140px; max-width: 260px; }
+.mobile-select-all { display: none; }
+/* Nhóm nút thao tác */
+.action-grid { display: flex; flex-wrap: wrap; gap: 8px; }
+
 /* ── Modal ────────────────────────────────────────────────── */
 .modal-overlay {
   position: fixed; inset: 0;
@@ -167,7 +187,7 @@ tbody tr:hover { background: #FAFAFA; }
 .modal-xl { max-width: 900px; }
 .modal-header { display: flex; align-items: center; justify-content: space-between; margin-bottom: 1.25rem; }
 .modal-title { font-size: 1.1rem; font-weight: 700; color: #1A1A2E; }
-.modal-close { background: none; border: none; cursor: pointer; color: #999; padding: 4px; border-radius: 6px; display: flex; align-items: center; }
+.modal-close { background: none; border: none; cursor: pointer; color: #757575; padding: 4px; min-width: 32px; min-height: 32px; justify-content: center; flex-shrink: 0; border-radius: 6px; display: flex; align-items: center; }
 .modal-close:hover { background: #F5F5F5; color: #333; }
 .modal-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 1.25rem; border-top: 1px solid #F0F0F0; padding-top: 1rem; }
 
@@ -310,6 +330,52 @@ a.list-row:hover { background: #FFF8F8; }
   .modal-overlay { padding: 0.6rem; }
   .modal { padding: 1.15rem; max-height: 94vh; border-radius: 14px; }
   .modal-footer .btn { flex: 1; justify-content: center; }
+
+  /* Ngón tay cần vùng bấm ~40px */
+  .btn { min-height: 40px; justify-content: center; }
+  .btn-icon { min-width: 40px; }
+  .modal-close { min-width: 40px; min-height: 40px; margin: -6px -8px -6px 0; }
+
+  .content-area a[title="Quay lại trang trước"] { padding: 11px; margin: -7px -7px -11px -11px !important; }
+
+  /* Tab: một hàng, vuốt ngang; không xuống dòng lởm chởm */
+  .tab-strip { flex-wrap: nowrap; overflow-x: auto; max-width: 100%; scrollbar-width: none; overscroll-behavior-x: contain; }
+  .tab-strip::-webkit-scrollbar { display: none; }
+}
+
+@media (max-width: 640px) {
+  /* Thẻ số liệu: 2 cột thay vì mỗi thẻ một hàng chiếm hết màn hình; lẻ thẻ thì thẻ cuối trải cả hàng */
+  .stat-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+  .stat-grid > * { min-width: 0; }
+  .stat-grid > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .stat-card { padding: 0.8rem 0.75rem; gap: 0.6rem; }
+  .stat-icon { width: 38px; height: 38px; border-radius: 10px; }
+  .stat-icon svg { width: 20px; height: 20px; }
+  .stat-value { font-size: 1.35rem; }
+  .stat-label { font-size: 0.76rem; line-height: 1.25; }
+
+  .filter-bar { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .filter-bar > .filter-search, .filter-bar > .btn { grid-column: 1 / -1; min-width: 0; }
+  .filter-bar > select.input { width: 100%; min-width: 0; max-width: none; }
+  .mobile-select-all { display: flex; align-items: center; gap: 8px; min-height: 40px; padding: 0 4px; font-size: 0.88rem; font-weight: 600; color: #555; }
+
+  .action-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .action-grid > :last-child:nth-child(odd) { grid-column: 1 / -1; }
+
+  /* Bảng → mỗi hàng một thẻ: nhãn cột bên trái, giá trị bên phải, không phải kéo ngang tìm nút.
+     Dùng: <table class="table-cards">, <td data-label="Tên cột">, ô tên .tc-main, ô nút .tc-actions, ô đánh dấu .tc-check */
+  .table-wrap:has(> .table-cards) { box-shadow: none; border-radius: 0; overflow: visible; }
+  .table-cards, .table-cards > tbody { display: block; background: transparent; }
+  .table-cards > thead { display: none; }
+  .table-cards > tbody > tr { display: block; position: relative; background: white; border-radius: 12px; box-shadow: 0 1px 6px rgba(0,0,0,0.08); padding: 10px 14px; margin-bottom: 10px; }
+  .table-cards > tbody > tr > td { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 5px 0; border: none; font-size: 0.88rem; text-align: right; min-width: 0; }
+  .table-cards > tbody > tr > td[data-label]::before { content: attr(data-label); color: #757575; font-size: 0.78rem; font-weight: 600; text-align: left; flex-shrink: 0; }
+  .table-cards > tbody > tr > td.tc-main { display: block; text-align: left; font-size: 0.95rem; padding-bottom: 6px; }
+  .table-cards > tbody > tr > td.tc-check { position: absolute; top: 10px; right: 14px; padding: 4px; }
+  .table-cards > tbody > tr > td.tc-check ~ td.tc-main { padding-right: 36px; }
+  .table-cards > tbody > tr > td.tc-actions { justify-content: flex-start; flex-wrap: wrap; gap: 8px; border-top: 1px solid #F0F0F0; margin-top: 6px; padding-top: 10px; }
+  .table-cards > tbody > tr > td.tc-hide { display: none; }
+  .table-cards > tbody > tr > td[colspan] { display: block; text-align: center; }
 }
 
 /* Ẩn phần tử chỉ trên màn rất nhỏ (vd: tên người dùng trên topbar) */

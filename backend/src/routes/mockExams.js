@@ -312,6 +312,7 @@ adminRouter.delete('/sections/:id', (req, res) => {
   const db = getDb();
   db.transaction(() => {
     db.prepare('UPDATE mock_exams SET section_id=NULL WHERE section_id=?').run(req.params.id);
+    db.prepare('UPDATE outlines SET section_id=NULL WHERE section_id=?').run(req.params.id); // Đề cương dùng chung đề mục
     db.prepare('DELETE FROM mock_sections WHERE id=?').run(req.params.id);
   })();
   res.json({ message: 'Đã xoá đề mục' });
@@ -422,7 +423,7 @@ adminRouter.delete('/:id', (req, res) => {
 adminRouter.get('/attempts/list', (req, res) => {
   const examId = parseInt(req.query.exam_id);
   const rows = getDb().prepare(`
-    SELECT a.id, a.exam_id, a.full_name, a.grade, a.class_name, a.school, a.gpa, a.parent_phone, a.files, a.structured_answers,
+    SELECT a.id, a.exam_id, a.full_name, a.grade, a.class_name, a.school, a.gpa, a.parent_phone, a.extra_info, a.files, a.structured_answers,
            a.submitted_at, a.score, a.feedback, a.grading_details, a.graded_by_ai, a.grading_status, a.student_id,
            u.username student_username,
            e.title exam_title, e.max_score, e.exam_type

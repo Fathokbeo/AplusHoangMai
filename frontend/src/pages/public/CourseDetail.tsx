@@ -94,11 +94,20 @@ export default function CourseDetail() {
             {classes.map((cls) => (
               <div key={cls.id} style={{ background: 'white', borderRadius: 14, boxShadow: '0 2px 12px rgba(0,0,0,0.07)', padding: '1.25rem 1.5rem' }}>
                 <h3 style={{ margin: '0 0 10px', fontSize: '1.05rem', fontWeight: 800, color: '#1A1A2E' }}>{cls.title}</h3>
-                <div style={{ display: 'flex', gap: 20, flexWrap: 'wrap', fontSize: '0.85rem', color: '#666', marginBottom: 14 }}>
-                  <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                    <GraduationCap size={15} color="#1565C0" /> GV phụ trách: <strong>{cls.teacher_name || 'Chưa cập nhật'}</strong>
-                  </span>
-                  <span style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                <div style={{ display: 'flex', gap: '8px 20px', flexWrap: 'wrap', alignItems: 'center', fontSize: '0.85rem', color: '#666', marginBottom: 14 }}>
+                  <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: '6px 8px' }}>
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap', flexShrink: 0 }}>
+                      <GraduationCap size={15} color="#1565C0" style={{ flexShrink: 0 }} /> GV phụ trách:
+                    </span>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+                      {(cls.teacher_name ? String(cls.teacher_name).split(',').map((s: string) => s.trim()).filter(Boolean) : ['Chưa cập nhật']).map((name: string, idx: number) => (
+                        <span key={idx} style={{ background: '#E3F2FD', color: '#1565C0', fontWeight: 600, fontSize: '0.8rem', padding: '2px 9px', borderRadius: 99 }}>
+                          {name}
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, whiteSpace: 'nowrap' }}>
                     <Users size={15} color="#2E7D32" /> {cls.student_count} học sinh
                   </span>
                 </div>

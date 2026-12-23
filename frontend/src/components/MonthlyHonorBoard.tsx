@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Crown } from 'lucide-react';
+import useIsMobile from '../lib/useIsMobile';
 
 // "Bảng vàng" ở mục Học sinh tiêu biểu (trang chủ): các bạn có điểm TB tháng cao nhất, tự tính theo từng tháng.
 // data: [{ month: 'YYYY-MM', students: [{ full_name, classes, avg, rank, avatar }] }] — tháng mới nhất trước.
@@ -20,6 +21,7 @@ function monthText(ym: string) {
 
 export default function MonthlyHonorBoard({ data }: { data: any[] }) {
   const [idx, setIdx] = useState(0);
+  const isMobile = useIsMobile();
   if (!data.length) return null;
   const cur = data[Math.min(idx, data.length - 1)];
   const now = new Date();
@@ -31,7 +33,7 @@ export default function MonthlyHonorBoard({ data }: { data: any[] }) {
         <div>
           <div style={{ fontWeight: 800, fontSize: '1.1rem', color: '#1A1A2E', display: 'flex', alignItems: 'center', gap: 8 }}>
             <Crown size={20} color="#F9A825" /> Bảng vàng {monthText(cur.month)}
-            {cur.month === thisYm && <span className="badge badge-orange">đang diễn ra</span>}
+            {cur.month === thisYm && <span className="badge badge-orange" style={{ whiteSpace: 'nowrap' }}>đang diễn ra</span>}
           </div>
           <div style={{ fontSize: '0.82rem', color: '#888', marginTop: 2 }}>Những bạn có điểm trung bình các bài tập trong tháng cao nhất toàn trung tâm</div>
         </div>
@@ -47,15 +49,16 @@ export default function MonthlyHonorBoard({ data }: { data: any[] }) {
         )}
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(128px, 100%), 1fr))', gap: 10 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, minmax(0, 1fr))' : 'repeat(auto-fit, minmax(min(128px, 100%), 1fr))', gap: 10 }}>
         {cur.students.map((s: any, i: number) => {
           const st = RANK_STYLE[s.rank - 1];
+          const stack = !!s.avatar || isMobile; // xếp dọc: huy chương / ảnh ở trên, tên bên dưới
           return (
             <div key={`${cur.month}-${i}`} style={{
               borderRadius: 14, padding: '0.8rem 0.85rem', border: `1.5px solid ${st ? st.border : '#F0F0F0'}`,
-              background: st ? st.bg : '#FCFCFC', display: 'flex', alignItems: 'center', gap: s.avatar ? 6 : 10,
+              background: st ? st.bg : '#FCFCFC', display: 'flex', alignItems: 'center', gap: stack ? 6 : 10,
               // Có ảnh: xếp dọc (ảnh trên, tên dưới) — thẻ hẹp (5 thẻ/hàng, 2 thẻ/hàng trên điện thoại) vẫn đủ chỗ cho tên
-              flexDirection: s.avatar ? 'column' : 'row', textAlign: s.avatar ? 'center' : undefined,
+              flexDirection: stack ? 'column' : 'row', textAlign: stack ? 'center' : undefined,
             }}>
               {s.avatar ? (
                 // Huy chương / hạng gắn ở góc ảnh
@@ -76,7 +79,7 @@ export default function MonthlyHonorBoard({ data }: { data: any[] }) {
                   {s.rank <= 3 ? MEDAL[s.rank - 1] : `#${s.rank}`}
                 </span>
               )}
-              <div style={{ minWidth: 0, flex: 1, width: s.avatar ? '100%' : undefined }}>
+              <div style={{ minWidth: 0, flex: 1, width: stack ? '100%' : undefined }}>
                 <div style={{ fontWeight: 800, fontSize: '0.92rem', color: '#1A1A2E', lineHeight: 1.3 }}>{s.full_name}</div>
                 {s.classes && <div style={{ fontSize: '0.75rem', color: '#888', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>Lớp {s.classes}</div>}
                 <div style={{ fontSize: '0.8rem', marginTop: 2 }}>

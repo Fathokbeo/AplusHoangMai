@@ -22,8 +22,12 @@ export default function AssistantManagement() {
   useEffect(() => { fetchAssistants(); }, []);
 
   const fetchAssistants = async () => {
-    const { data } = await api.get('/teacher/all-assistants');
-    setAssistants(data);
+    try {
+      const { data } = await api.get('/teacher/all-assistants');
+      setAssistants(data);
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không tải được danh sách trợ giảng');
+    }
   };
 
   const openEdit = (a: any) => {
@@ -34,6 +38,7 @@ export default function AssistantManagement() {
   };
 
   const save = async () => {
+    if (loading) return;
     if (!form.full_name) { toast.error('Cần họ tên trợ giảng'); return; }
     setLoading(true);
     try {
@@ -66,7 +71,7 @@ export default function AssistantManagement() {
 
   return (
     <div className="fade-in">
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.5rem', gap: 12, flexWrap: 'wrap' }}>
+      <div className="page-head">
         <h1 className="page-title" style={{ margin: 0 }}>Trợ giảng</h1>
         <div style={{ position: 'relative', minWidth: 220 }}>
           <Search size={15} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: '#999' }} />
@@ -89,7 +94,7 @@ export default function AssistantManagement() {
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: 20 }}>
           {visible.map((a: any) => (
             <div key={a.id} style={{ background: 'white', borderRadius: 14, overflow: 'hidden', boxShadow: '0 2px 12px rgba(0,0,0,0.08)', textAlign: 'center', position: 'relative' }}>
-              <button onClick={() => openEdit(a)} title="Sửa thông tin"
+              <button onClick={() => openEdit(a)} title="Sửa thông tin" aria-label="Sửa thông tin trợ giảng"
                 style={{ position: 'absolute', top: 8, right: 8, zIndex: 1, width: 28, height: 28, borderRadius: '50%', background: 'rgba(255,255,255,0.9)', border: 'none', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', boxShadow: '0 1px 4px rgba(0,0,0,0.25)' }}>
                 <Edit size={13} color="#555" />
               </button>

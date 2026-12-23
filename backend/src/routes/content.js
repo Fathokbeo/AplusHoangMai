@@ -24,13 +24,15 @@ function rmImage(dir, name) {
   if (fs.existsSync(f)) { try { fs.unlinkSync(f); } catch {} }
 }
 
+const isInternalSettingKey = (k) => k === 'jwt_secret' || k.startsWith('mock_') || k.endsWith('_backfilled');
+
 // ── Site settings (liên hệ, hero, số liệu) ─────────────────────────────
 router.get('/settings', (req, res) => {
   const db = getDb();
   const rows = db.prepare('SELECT key,value FROM site_settings').all();
   const obj = {};
   // Không bao giờ trả khóa ký đăng nhập (lưu ở đây khi .env chưa đặt JWT_SECRET) và cờ nội bộ
-  rows.forEach(r => { if (r.key !== 'jwt_secret' && !r.key.startsWith('mock_')) obj[r.key] = r.value; });
+  rows.forEach(r => { if (!isInternalSettingKey(r.key)) obj[r.key] = r.value; });
   res.json(obj);
 });
 
@@ -38,7 +40,10 @@ router.put('/settings', (req, res) => {
   const db = getDb();
   const stmt = db.prepare('INSERT INTO site_settings (key,value) VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value');
   db.transaction(() => {
-    for (const [k, v] of Object.entries(req.body || {})) stmt.run(k, String(v ?? ''));
+    for (const [k, v] of Object.entries(req.body || {})) {
+      if (isInternalSettingKey(k)) continue;
+      stmt.run(k, String(v ?? ''));
+    }
   })();
   res.json({ message: 'Đã lưu thông tin' });
 });
@@ -132,13 +137,40 @@ router.put('/:collection/:id', imageUploadFor, (req, res) => {
         : req.body[f]);
     }
   });
-  if (req.file) { sets.push('image=?'); vals.push(req.file.filename); rmImage(cfg.dir, existing.image); }
-  // Nhiều ảnh: keep_images = danh sách ảnh cũ giữ lại (đúng thứ tự), ảnh mới tải lên nối vào sau; ảnh bị bỏ thì xóa file
-  if (MULTI_IMAGE.has(req.params.collection) && (req.body.keep_images !== undefined || req.files?.length)) {
+  if (req.file) {
+    sets.push('image=?'); vals.push(req.file.filename); rmImage(cfg.dir, existing.image);
+  } else if (!MULTI_IMAGE.has(req.params.collection) && (req.body.remove_image === '1' || req.body.remove_image === 'true')) {
+    rmImage(cfg.dir, existing.image);
+    sets.push('image=NULL');
+  }
+  // Nhiều ảnh: ưu tiên image_order (trộn ảnh cũ/mới đúng thứ tự), không có thì giữ keep_images + ảnh mới nối sau
+  if (MULTI_IMAGE.has(req.params.collection) && (req.body.image_order !== undefined || req.body.keep_images !== undefined || req.files?.length)) {
     const old = parseImages(existing.images);
-    const keep = req.body.keep_images !== undefined ? parseImages(req.body.keep_images).filter((f) => old.includes(f)) : old;
-    old.filter((f) => !keep.includes(f)).forEach((f) => rmImage(cfg.dir, f));
-    const next = [...keep, ...(req.files || []).map((f) => f.filename)];
+    const uploaded = (req.files || []).map((f) => f.filename);
+    let next;
+    if (req.body.image_order !== undefined) {
+      const seenOld = new Set();
+      const seenNew = new Set();
+      next = [];
+      for (const token of parseImages(req.body.image_order)) {
+        if (token.startsWith('old:')) {
+          const name = token.slice(4);
+          if (old.includes(name) && !seenOld.has(name)) { seenOld.add(name); next.push(name); }
+        } else if (token.startsWith('new:')) {
+          const rawIdx = token.slice(4);
+          if (/^\d+$/.test(rawIdx)) {
+            const idx = Number(rawIdx);
+            if (idx < uploaded.length && !seenNew.has(idx)) { seenNew.add(idx); next.push(uploaded[idx]); }
+          }
+        }
+      }
+      old.filter((f) => !seenOld.has(f)).forEach((f) => rmImage(cfg.dir, f));
+      uploaded.forEach((f, idx) => { if (!seenNew.has(idx)) rmImage(cfg.dir, f); });
+    } else {
+      const keep = req.body.keep_images !== undefined ? parseImages(req.body.keep_images).filter((f) => old.includes(f)) : old;
+      old.filter((f) => !keep.includes(f)).forEach((f) => rmImage(cfg.dir, f));
+      next = [...keep, ...uploaded];
+    }
     sets.push('images=?'); vals.push(next.length ? JSON.stringify(next) : null);
   }
   if (sets.length === 0) return res.json({ message: 'Không có gì thay đổi' });

@@ -5,8 +5,8 @@ const path = require('path');
 const fs = require('fs');
 const { getDb } = require('../db/database');
 const { authMiddleware, requireRole } = require('../middleware/auth');
-const { uploadAd, uploadCourseThumbnail } = require('../middleware/upload');
-const { hardDeleteCourse } = require('../services/cascade');
+const { uploadAd, uploadCourseThumbnail, discardUploads } = require('../middleware/upload');
+const { hardDeleteCourse, hardDeleteClass, hardDeleteStudent } = require('../services/cascade');
 
 router.use(authMiddleware, requireRole('admin'));
 
@@ -68,6 +68,9 @@ router.put('/users/:id', (req, res) => {
   if (full_name) { sets.push('full_name=?'); vals.push(full_name); }
   if (parent_phone !== undefined) { sets.push('parent_phone=?'); vals.push(parent_phone); }
   if (password) { sets.push('password=?'); vals.push(bcrypt.hashSync(password, 10)); sets.push('plain_password=?'); vals.push(password); }
+  if (active !== undefined && !active && Number(req.params.id) === req.user.id) {
+    return res.status(400).json({ message: 'Không thể tự khóa tài khoản của mình' });
+  }
   if (active !== undefined) { sets.push('active=?'); vals.push(active ? 1 : 0); }
   if (sets.length === 0) return res.status(400).json({ message: 'Không có gì để cập nhật' });
   vals.push(req.params.id);
@@ -77,37 +80,17 @@ router.put('/users/:id', (req, res) => {
 
 // Xóa thật (hard delete) — dọn sạch toàn bộ dữ liệu liên quan
 function hardDeleteUser(db, userId) {
-  // Bài nộp của học sinh này (+ xóa file)
-  const subs = db.prepare('SELECT file_path FROM submissions WHERE student_id=?').all(userId);
-  subs.forEach(s => {
-    if (s.file_path) {
-      const f = path.join(__dirname, '../../uploads/submissions', s.file_path);
-      if (fs.existsSync(f)) fs.unlinkSync(f);
-    }
-  });
-  db.prepare('DELETE FROM submissions WHERE student_id=?').run(userId);
-  db.prepare('DELETE FROM homework_attempts WHERE student_id=?').run(userId);
-  db.prepare('DELETE FROM homework_marks WHERE student_id=?').run(userId);
-  db.prepare('DELETE FROM class_students WHERE student_id=?').run(userId);
+  const user = db.prepare('SELECT role FROM users WHERE id=?').get(userId);
+  if (!user) return;
+  if (user.role === 'student') { hardDeleteStudent(db, userId); return; }
 
-  // Nếu là giáo viên: xóa các lớp do họ phụ trách + dữ liệu con
+  // Giáo viên: xóa các lớp do họ phụ trách + dữ liệu con (bài nộp, chương, trợ giảng, file…); giữ tài khoản học sinh
   const taughtClasses = db.prepare('SELECT id FROM classes WHERE teacher_id=?').all(userId);
-  for (const c of taughtClasses) {
-    db.prepare('DELETE FROM submissions WHERE homework_id IN (SELECT id FROM homework WHERE class_id=?)').run(c.id);
-    db.prepare('DELETE FROM homework_attempts WHERE homework_id IN (SELECT id FROM homework WHERE class_id=?)').run(c.id);
-    db.prepare('DELETE FROM homework_marks WHERE homework_id IN (SELECT id FROM homework WHERE class_id=?)').run(c.id);
-    db.prepare('DELETE FROM homework WHERE class_id=?').run(c.id);
-    db.prepare('DELETE FROM lessons WHERE class_id=?').run(c.id);
-    db.prepare('DELETE FROM class_students WHERE class_id=?').run(c.id);
-  }
-  db.prepare('DELETE FROM classes WHERE teacher_id=?').run(userId);
+  taughtClasses.forEach((c) => hardDeleteClass(db, c.id, { purgeStudents: false }));
   db.prepare('DELETE FROM course_teachers WHERE teacher_id=?').run(userId);
-
-  // Khóa học do họ tạo: giữ lại nhưng gỡ liên kết người tạo
+  // Khóa học / tài khoản do họ tạo: giữ lại nhưng gỡ liên kết người tạo
   db.prepare('UPDATE courses SET created_by=NULL WHERE created_by=?').run(userId);
-  // Gỡ liên kết người tạo ở các tài khoản khác
   db.prepare('UPDATE users SET created_by=NULL WHERE created_by=?').run(userId);
-
   db.prepare('DELETE FROM users WHERE id=?').run(userId);
 }
 
@@ -148,15 +131,19 @@ router.post('/ads', uploadAd.single('image'), (req, res) => {
   res.status(201).json({ id: result.lastInsertRowid, image_path: req.file.filename, title });
 });
 
-router.put('/ads/:id', (req, res) => {
-  const { title, link, order, active } = req.body;
+router.put('/ads/:id', uploadAd.single('image'), (req, res) => {
+  const { title, link, order, active } = req.body || {};
   const db = getDb();
+  const ad = db.prepare('SELECT * FROM advertisements WHERE id=?').get(req.params.id);
+  if (!ad) { discardUploads(req); return res.status(404).json({ message: 'Không tìm thấy quảng cáo' }); }
   const sets = []; const vals = [];
   if (title !== undefined) { sets.push('title=?'); vals.push(title); }
   if (link !== undefined) { sets.push('link=?'); vals.push(link); }
-  if (order !== undefined) { sets.push('ad_order=?'); vals.push(parseInt(order)); }
-  if (active !== undefined) { sets.push('active=?'); vals.push(active ? 1 : 0); }
+  if (order !== undefined) { sets.push('ad_order=?'); vals.push(parseInt(order) || 0); }
+  if (active !== undefined) { sets.push('active=?'); vals.push(active && active !== '0' && active !== 'false' ? 1 : 0); }
+  if (req.file) { sets.push('image_path=?'); vals.push(req.file.filename); }
   if (sets.length > 0) { vals.push(req.params.id); db.prepare(`UPDATE advertisements SET ${sets.join(',')} WHERE id=?`).run(...vals); }
+  if (req.file) { try { fs.unlinkSync(path.join(__dirname, '../../uploads/ads', ad.image_path)); } catch { /* ảnh cũ không còn */ } }
   res.json({ message: 'Đã cập nhật' });
 });
 
@@ -263,6 +250,8 @@ router.get('/courses/:id/teachers', (req, res) => {
 router.post('/courses/:id/teachers', (req, res) => {
   const { teacher_id, can_edit } = req.body;
   const db = getDb();
+  if (!db.prepare('SELECT 1 FROM courses WHERE id=?').get(req.params.id)) return res.status(404).json({ message: 'Không tìm thấy khóa học' });
+  if (!resolveTeacherId(db, teacher_id)) return res.status(400).json({ message: 'Giáo viên không hợp lệ' });
   db.prepare('INSERT OR REPLACE INTO course_teachers (course_id,teacher_id,can_edit) VALUES (?,?,?)').run(req.params.id, teacher_id, can_edit ? 1 : 0);
   res.json({ message: 'Đã gán giáo viên' });
 });
@@ -329,7 +318,7 @@ router.get('/ai-keys', (req, res) => {
   const rows = db.prepare('SELECT id, label, active, created_at FROM ai_keys ORDER BY id').all();
   // Key đang tắt không nằm trong statusList → thêm vào để admin bật lại / xoá
   const inactive = db.prepare('SELECT id, api_key, label, created_at FROM ai_keys WHERE active=0 ORDER BY id').all()
-    .map((r) => ({ id: r.id, source: 'db', label: r.label || '', masked: aiKeys.mask(r.api_key), active: false, models: [], calls: 0 }));
+    .map((r) => ({ id: r.id, source: 'db', provider: aiKeys.providerOfKey(r.api_key), label: r.label || '', masked: aiKeys.mask(r.api_key), active: false, models: [], calls: 0 }));
   const byId = new Map(rows.map((r) => [r.id, r]));
   // Lượt gọi Gemini hôm nay (ngày lượt của Google) — cả thành công lẫn từng loại lỗi. statusList và allKeys
   // cùng thứ tự → băm key thật theo vị trí để ghép (không trả key thật ra ngoài)

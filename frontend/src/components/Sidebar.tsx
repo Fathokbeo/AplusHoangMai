@@ -1,6 +1,7 @@
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../contexts/AuthContext';
 import { LogOut, ChevronLeft } from 'lucide-react';
+import { Avatar } from './UserMenu';
 import { HOME_ITEM, navItemsFor, isNavActive } from '../lib/navItems';
 
 interface Props {
@@ -23,7 +24,6 @@ export default function Sidebar({ collapsed, onToggle }: Props) {
   const navItems = [HOME_ITEM, ...navItemsFor(user?.role)];
 
   const roleLabel = user?.role === 'admin' ? 'Quản trị viên' : user?.role === 'teacher' ? 'Giáo viên' : 'Học sinh';
-  const roleBadgeColor = user?.role === 'admin' ? '#C62828' : user?.role === 'teacher' ? '#1565C0' : '#2E7D32';
 
   return (
     <>
@@ -42,6 +42,9 @@ export default function Sidebar({ collapsed, onToggle }: Props) {
               </div>
             </div>
             <button
+              type="button"
+              aria-label="Thu gọn menu"
+              title="Thu gọn menu"
               onClick={onToggle}
               style={{ background: 'none', border: 'none', color: 'rgba(255,255,255,0.5)', cursor: 'pointer', padding: 4 }}
             >
@@ -53,13 +56,7 @@ export default function Sidebar({ collapsed, onToggle }: Props) {
         {/* User info */}
         <div style={{ padding: '0.75rem 1rem', borderBottom: '1px solid rgba(255,255,255,0.07)' }}>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-            <div style={{
-              width: 36, height: 36, borderRadius: '50%', background: roleBadgeColor,
-              display: 'flex', alignItems: 'center', justifyContent: 'center',
-              color: 'white', fontWeight: 700, fontSize: '0.95rem', flexShrink: 0
-            }}>
-              {user?.full_name?.[0] || 'U'}
-            </div>
+            <Avatar name={user?.full_name} role={user?.role} size={36} />
             <div>
               <div style={{ color: 'white', fontWeight: 600, fontSize: '0.85rem', lineHeight: 1.2 }}>{user?.full_name}</div>
               <div style={{ fontSize: '0.72rem', color: 'rgba(255,255,255,0.5)' }}>{roleLabel}</div>

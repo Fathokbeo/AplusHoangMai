@@ -15,8 +15,12 @@ interface Props {
 export default function AdCarousel({ ads }: Props) {
   const [current, setCurrent] = useState(0);
 
-  const next = useCallback(() => setCurrent((c) => (c + 1) % ads.length), [ads.length]);
-  const prev = () => setCurrent((c) => (c - 1 + ads.length) % ads.length);
+  const next = useCallback(() => setCurrent((c) => (ads.length ? (c + 1) % ads.length : 0)), [ads.length]);
+  const prev = () => setCurrent((c) => (ads.length ? (c - 1 + ads.length) % ads.length : 0));
+
+  useEffect(() => {
+    if (ads.length > 0 && current >= ads.length) setCurrent(0);
+  }, [ads.length, current]);
 
   useEffect(() => {
     if (ads.length <= 1) return;
@@ -26,7 +30,8 @@ export default function AdCarousel({ ads }: Props) {
 
   if (!ads.length) return null;
 
-  const ad = ads[current];
+  const safeIndex = current < ads.length ? current : 0;
+  const ad = ads[safeIndex];
   const content = (
     <div style={{ position: 'relative', overflow: 'hidden', borderRadius: 16 }}>
       <img
@@ -49,7 +54,10 @@ export default function AdCarousel({ ads }: Props) {
       {ads.length > 1 && (
         <>
           <button
-            onClick={(e) => { e.preventDefault(); prev(); }}
+            type="button"
+            aria-label="Quảng cáo trước"
+            title="Quảng cáo trước"
+            onClick={(e) => { e.preventDefault(); e.stopPropagation(); prev(); }}
             style={{
               position: 'absolute', left: 12, top: '50%', transform: 'translateY(-50%)',
               background: 'rgba(255,255,255,0.9)', border: 'none', borderRadius: '50%',
@@ -60,7 +68,10 @@ export default function AdCarousel({ ads }: Props) {
             <ChevronLeft size={18} />
           </button>
           <button
-            onClick={(e) => { e.preventDefault(); next(); }}
+            type="button"
+            aria-label="Quảng cáo tiếp theo"
+            title="Quảng cáo tiếp theo"
+            onClick={(e) => { e.preventDefault(); e.stopPropagation(); next(); }}
             style={{
               position: 'absolute', right: 12, top: '50%', transform: 'translateY(-50%)',
               background: 'rgba(255,255,255,0.9)', border: 'none', borderRadius: '50%',
@@ -70,17 +81,27 @@ export default function AdCarousel({ ads }: Props) {
           >
             <ChevronRight size={18} />
           </button>
-          <div style={{ position: 'absolute', bottom: 12, left: '50%', transform: 'translateX(-50%)', display: 'flex', gap: 6 }}>
+          <div style={{ position: 'absolute', bottom: 4, left: '50%', transform: 'translateX(-50%)', display: 'flex', gap: 2 }}>
             {ads.map((_, i) => (
               <button
                 key={i}
-                onClick={() => setCurrent(i)}
+                type="button"
+                aria-label={`Xem quảng cáo ${i + 1}`}
+                title={`Xem quảng cáo ${i + 1}`}
+                onClick={(e) => { e.preventDefault(); e.stopPropagation(); setCurrent(i); }}
                 style={{
-                  width: i === current ? 20 : 8, height: 8, borderRadius: 99,
-                  background: i === current ? 'white' : 'rgba(255,255,255,0.5)',
-                  border: 'none', cursor: 'pointer', padding: 0, transition: 'all 0.3s'
+                  minHeight: 24, minWidth: 24, padding: '8px 4px',
+                  display: 'flex', alignItems: 'center', justifyContent: 'center',
+                  background: 'transparent', border: 'none', cursor: 'pointer',
                 }}
-              />
+              >
+                <span style={{
+                  display: 'block',
+                  width: i === safeIndex ? 20 : 8, height: 8, borderRadius: 99,
+                  background: i === safeIndex ? 'white' : 'rgba(255,255,255,0.5)',
+                  transition: 'all 0.3s'
+                }} />
+              </button>
             ))}
           </div>
         </>

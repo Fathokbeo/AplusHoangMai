@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState, useEffect, useRef } from 'react';
 import api from '../lib/api';
 import { toast } from './Toast';
 import useIsMobile from '../lib/useIsMobile';
@@ -24,22 +24,31 @@ const MeBadge = () => <span className="badge badge-red" style={{ marginLeft: 6 }
 export default function RankingBoard({ url }: { url: string }) {
   const isMobile = useIsMobile();
   const [ranking, setRanking] = useState<any>(null);
-  const [month, setMonth] = useState('');
+  // Gắn tháng với url để khi đổi lớp bỏ ngay tháng của lớp cũ
+  const [sel, setSel] = useState<{ url: string; month: string }>({ url, month: '' });
+  const month = sel.url === url ? sel.month : '';
   const [loading, setLoading] = useState(false);
+  const rankingUrl = useRef(url);
 
-  // Tải xếp hạng khi mở mục hoặc đổi tháng
+  // Tải xếp hạng khi mở mục, đổi lớp hoặc đổi tháng
   useEffect(() => {
+    let cancelled = false;
+    if (rankingUrl.current !== url) setRanking(null); // đổi lớp; đổi tháng thì giữ bảng cũ tới khi có bảng mới
+    rankingUrl.current = url;
+    setLoading(true);
     (async () => {
-      setLoading(true);
       try {
         const { data } = await api.get(url, { params: month ? { month } : {} });
-        setRanking(data);
-      } catch {
-        toast.error('Lỗi tải xếp hạng');
+        if (!cancelled) setRanking(data);
+      } catch (err: any) {
+        if (cancelled) return;
+        toast.error(err.response?.data?.message || 'Không tải được bảng xếp hạng');
+        if (month) setSel({ url, month: '' }); // quay về tháng hiện tại để ô chọn khớp với bảng
       } finally {
-        setLoading(false);
+        if (!cancelled) setLoading(false);
       }
     })();
+    return () => { cancelled = true; };
   }, [url, month]);
 
   const students: any[] = ranking?.students || [];
@@ -53,7 +62,7 @@ export default function RankingBoard({ url }: { url: string }) {
           Xếp hạng theo <strong>điểm TB các bài tập trong tháng</strong> (quá hạn không nộp = 0 điểm). Sang tháng mới bảng tự reset — chọn tháng để xem lại.
         </div>
         <select className="input" style={{ width: 'auto', minWidth: 160 }} value={month || ranking?.month || ''}
-          onChange={(e) => setMonth(e.target.value)}>
+          onChange={(e) => setSel({ url, month: e.target.value })}>
           {(ranking?.months || []).map((m: string) => (
             <option key={m} value={m}>{formatMonth(m)}{m === ranking?.current_month ? ' (hiện tại)' : ''}</option>
           ))}
@@ -95,8 +104,7 @@ export default function RankingBoard({ url }: { url: string }) {
                   <th style={{ width: 70 }}>Hạng</th>
                   <th>Học sinh</th>
                   <th>Điểm TB</th>
-                  <th>Số bài tính điểm</th>
-                  <th>Đã có điểm</th>
+                  {!isMobile && <><th>Số bài tính điểm</th><th>Đã có điểm</th></>}
                 </tr>
               </thead>
               <tbody>
@@ -113,18 +121,18 @@ export default function RankingBoard({ url }: { url: string }) {
                     <td>
                       <strong>{s.full_name}</strong>{s.is_me && <MeBadge />}
                       {s.username && <div style={{ fontSize: '0.78rem', color: '#999' }}>{s.username}</div>}
+                      {isMobile && <div style={{ fontSize: '0.75rem', color: '#888' }}>{s.graded}/{s.counted} bài đã có điểm</div>}
                     </td>
-                    <td>
+                    <td style={{ whiteSpace: 'nowrap' }}>
                       {s.avg !== null
                         ? <span style={{ fontWeight: 700, color: s.avg >= 8 ? '#2E7D32' : s.avg >= 5 ? '#E65100' : '#C62828' }}>{s.avg}/10</span>
                         : <span style={{ color: '#ccc' }}>Chưa có</span>}
                     </td>
-                    <td style={{ color: '#888' }}>{s.counted}</td>
-                    <td style={{ color: '#888' }}>{s.graded}</td>
+                    {!isMobile && <><td style={{ color: '#888' }}>{s.counted}</td><td style={{ color: '#888' }}>{s.graded}</td></>}
                   </tr>
                 ))}
                 {students.length === 0 && (
-                  <tr><td colSpan={5} style={{ textAlign: 'center', color: '#999', padding: '2rem' }}>Lớp chưa có học sinh</td></tr>
+                  <tr><td colSpan={isMobile ? 3 : 5} style={{ textAlign: 'center', color: '#999', padding: '2rem' }}>Lớp chưa có học sinh</td></tr>
                 )}
               </tbody>
             </table>

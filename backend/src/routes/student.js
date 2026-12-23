@@ -24,7 +24,7 @@ function levelsOf(rows) {
     const g = fromClass ? fromClass[1] : fromCourse ? fromCourse[1] : null;
     if (g) grades.add(Number(g));
     const text = `${r.category || ''} ${r.course_title || ''} ${r.title || ''}`.toUpperCase();
-    ['TSA', 'HSA'].forEach((t) => { if (new RegExp(`\b${t}\b`).test(text)) tracks.add(t.toLowerCase()); });
+    ['TSA', 'HSA'].forEach((t) => { if (new RegExp(`\\b${t}\\b`).test(text)) tracks.add(t.toLowerCase()); });
   });
   return { grades: [...grades].sort((a, b) => a - b), tracks: [...tracks].sort() };
 }

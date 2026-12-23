@@ -22,7 +22,9 @@ export default function TeacherDashboard() {
 
   useEffect(() => { fetchCourses(); }, []);
 
-  const fetchCourses = () => api.get('/teacher/my-courses').then((r) => setCourses(r.data));
+  const fetchCourses = () => api.get('/teacher/my-courses')
+    .then((r) => setCourses(r.data))
+    .catch((err) => toast.error(err.response?.data?.message || 'Không tải được danh sách khóa học'));
 
   const openCreate = () => {
     setEditing(null);
@@ -43,6 +45,7 @@ export default function TeacherDashboard() {
   };
 
   const saveCourse = async () => {
+    if (loading) return;
     if (!form.title) { toast.error('Cần tiêu đề khóa học'); return; }
     setLoading(true);
     try {
@@ -74,14 +77,18 @@ export default function TeacherDashboard() {
     e.preventDefault();
     e.stopPropagation();
     if (!confirm(`Xóa khóa học "${c.title}"?\n\nTất cả lớp học trong khóa cùng bài giảng, bài tập, bài nộp sẽ bị xóa. Học sinh chỉ thuộc các lớp này sẽ bị xóa vĩnh viễn (tài khoản + dữ liệu). Không thể khôi phục.`)) return;
-    await api.delete(`/teacher/courses/${c.id}`);
-    toast.success('Đã xóa');
-    fetchCourses();
+    try {
+      await api.delete(`/teacher/courses/${c.id}`);
+      toast.success('Đã xóa');
+      fetchCourses();
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không xóa được khóa học');
+    }
   };
 
   return (
     <div className="fade-in">
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.5rem' }}>
+      <div className="page-head">
         <div>
           <h1 className="page-title" style={{ margin: 0 }}>Xin chào, {user?.full_name}</h1>
           <p style={{ color: '#888', margin: '4px 0 0', fontSize: '0.88rem' }}>Quản lý khóa học và lớp học của bạn</p>
@@ -126,10 +133,10 @@ export default function TeacherDashboard() {
                       Vào khóa học <ChevronRight size={13} />
                     </button>
                   </Link>
-                  <button className="btn btn-ghost btn-sm btn-icon" onClick={(e) => openEdit(c, e)} title="Sửa">
+                  <button className="btn btn-ghost btn-sm btn-icon" onClick={(e) => openEdit(c, e)} title="Sửa khóa học" aria-label="Sửa khóa học">
                     <Edit size={14} />
                   </button>
-                  <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} onClick={(e) => deleteCourse(c, e)} title="Xóa">
+                  <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} onClick={(e) => deleteCourse(c, e)} title="Xóa khóa học" aria-label="Xóa khóa học">
                     <Trash2 size={14} />
                   </button>
                 </div>

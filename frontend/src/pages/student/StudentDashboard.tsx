@@ -1,20 +1,43 @@
 import { useState, useEffect } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../../lib/api';
+import { toast } from '../../components/Toast';
 import { School, BookOpen, ChevronRight } from 'lucide-react';
 
 // Trang "Khóa học của tôi" của học sinh: các khóa học có lớp mình đang học, bấm để vào khóa.
 export default function StudentDashboard() {
   const [courses, setCourses] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
 
-  useEffect(() => {
-    api.get('/student/my-courses').then((r) => setCourses(r.data));
-  }, []);
+  const loadCourses = () => {
+    setLoading(true);
+    setError(null);
+    api.get('/student/my-courses')
+      .then((r) => setCourses(r.data))
+      .catch((err: any) => {
+        const msg = err.response?.data?.message || 'Không thể tải danh sách khóa học';
+        setError(msg);
+        toast.error(msg);
+      })
+      .finally(() => setLoading(false));
+  };
+
+  useEffect(() => { loadCourses(); }, []);
 
   return (
     <div className="fade-in">
       <h1 className="page-title">Khóa học của tôi</h1>
-      {courses.length === 0 ? (
+      {loading ? (
+        <div style={{ background: 'white', borderRadius: 12, padding: '3rem', textAlign: 'center', color: '#999' }}>
+          Đang tải...
+        </div>
+      ) : error ? (
+        <div style={{ background: 'white', borderRadius: 12, padding: '2.5rem', textAlign: 'center', color: '#666' }}>
+          <div style={{ color: '#C62828', fontWeight: 600, marginBottom: 12 }}>{error}</div>
+          <button className="btn btn-primary btn-sm" onClick={loadCourses}>Tải lại</button>
+        </div>
+      ) : courses.length === 0 ? (
         <div style={{ background: 'white', borderRadius: 12, padding: '3rem', textAlign: 'center', color: '#999' }}>
           <BookOpen size={40} style={{ margin: '0 auto 12px', opacity: 0.3 }} />
           <div>Bạn chưa được thêm vào lớp học nào</div>

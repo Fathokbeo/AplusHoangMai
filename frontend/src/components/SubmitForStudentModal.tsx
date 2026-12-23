@@ -24,12 +24,31 @@ export default function SubmitForStudentModal({ open, onClose, homeworkId, stude
   const [sending, setSending] = useState(false);
   const cameraRef = useRef<HTMLInputElement>(null);
   const pickRef = useRef<HTMLInputElement>(null);
+  const lastStudentId = useRef<number | null>(null);
+  const itemsRef = useRef<Item[]>(items);
+  itemsRef.current = items;
 
-  // Mở lại cho học sinh khác → xóa danh sách cũ (và giải phóng ảnh xem trước)
-  useEffect(() => {
-    if (!open) return;
+  const clearItems = () => {
     setItems((prev) => { prev.forEach((i) => i.url && URL.revokeObjectURL(i.url)); return []; });
-  }, [open, student?.student_id]);
+  };
+
+  // Chỉ xóa ảnh khi đổi sang học sinh khác (không xóa khi đóng rồi mở lại cùng học sinh)
+  useEffect(() => {
+    const sid = student?.student_id ?? null;
+    if (sid !== null && lastStudentId.current !== null && sid !== lastStudentId.current) {
+      clearItems();
+    }
+    if (sid !== null) lastStudentId.current = sid;
+  }, [student?.student_id]);
+
+  // Giải phóng URL xem trước khi unmount
+  useEffect(() => () => { itemsRef.current.forEach((i) => i.url && URL.revokeObjectURL(i.url)); }, []);
+
+  const handleClose = () => {
+    if (sending) return;
+    if (items.length > 0 && !window.confirm('Đang có ảnh chưa nộp. Bạn chắc chắn muốn đóng?')) return;
+    onClose();
+  };
 
   const add = (list: FileList | null) => {
     // Chép ra mảng NGAY: FileList của ô chọn file bị xóa (e.target.value = '') trước khi setItems chạy
@@ -56,13 +75,14 @@ export default function SubmitForStudentModal({ open, onClose, homeworkId, stude
   });
 
   const submit = async () => {
-    if (!student || items.length === 0) return;
+    if (!student || items.length === 0 || sending) return;
     setSending(true);
     try {
       const body = new FormData();
       items.forEach((it) => body.append('files', it.file));
       const { data } = await api.post(`/homework/${homeworkId}/submit-for/${student.student_id}`, body);
       toast.success(data.message || 'Đã nộp hộ học sinh');
+      clearItems();
       onDone();
       onClose();
     } catch (err: any) {
@@ -71,9 +91,9 @@ export default function SubmitForStudentModal({ open, onClose, homeworkId, stude
   };
 
   return (
-    <Modal open={open} onClose={onClose} title={student ? `Nộp hộ: ${student.full_name}` : 'Nộp hộ'} size="lg"
+    <Modal open={open} onClose={handleClose} title={student ? `Nộp hộ: ${student.full_name}` : 'Nộp hộ'} size="lg"
       footer={<>
-        <button className="btn btn-ghost" onClick={onClose}>Hủy</button>
+        <button className="btn btn-ghost" onClick={handleClose} disabled={sending}>Hủy</button>
         <button className="btn btn-primary" onClick={submit} disabled={sending || items.length === 0}>
           {sending ? 'Đang nộp…' : `Nộp hộ${items.length ? ` (${items.length} trang)` : ''}`}
         </button>
@@ -113,9 +133,9 @@ export default function SubmitForStudentModal({ open, onClose, homeworkId, stude
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 2, marginTop: 4 }}>
                 <span style={{ fontSize: '0.75rem', fontWeight: 600, color: '#666', flex: 1 }}>Trang {i + 1}</span>
-                <button type="button" className="btn btn-ghost btn-sm btn-icon" onClick={() => move(i, -1)} disabled={i === 0} title="Lên trước"><ArrowLeft size={13} /></button>
-                <button type="button" className="btn btn-ghost btn-sm btn-icon" onClick={() => move(i, 1)} disabled={i === items.length - 1} title="Ra sau"><ArrowRight size={13} /></button>
-                <button type="button" className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} onClick={() => remove(i)} title="Bỏ trang này"><X size={13} /></button>
+                <button type="button" className="btn btn-ghost btn-sm btn-icon" onClick={() => move(i, -1)} disabled={i === 0} title="Lên trước" aria-label="Chuyển trang lên trước"><ArrowLeft size={13} /></button>
+                <button type="button" className="btn btn-ghost btn-sm btn-icon" onClick={() => move(i, 1)} disabled={i === items.length - 1} title="Ra sau" aria-label="Chuyển trang ra sau"><ArrowRight size={13} /></button>
+                <button type="button" className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} onClick={() => remove(i)} title="Bỏ trang này" aria-label="Bỏ trang này"><X size={13} /></button>
               </div>
             </div>
           ))}

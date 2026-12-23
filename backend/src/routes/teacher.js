@@ -5,12 +5,21 @@ const fs = require('fs');
 const bcrypt = require('bcryptjs');
 const { getDb } = require('../db/database');
 const { authMiddleware, requireRole } = require('../middleware/auth');
-const { uploadVideo, uploadCourseThumbnail, uploadLessonFile, uploadAssistantPhoto } = require('../middleware/upload');
+const { uploadVideo, uploadCourseThumbnail, uploadLessonFile, uploadAssistantPhoto, discardUploads } = require('../middleware/upload');
 const { hardDeleteCourse, hardDeleteClass, hardDeleteStudent } = require('../services/cascade');
 const { classRankingReport, classAverages, classMonthlySummary, classMonths } = require('../services/classRanking');
 const { compareVietnameseName } = require('../services/vietnameseName');
 
 router.use(authMiddleware, requireRole('teacher', 'admin'));
+
+const activeStudent = (db, id) => db.prepare("SELECT id,full_name FROM users WHERE id=? AND role='student' AND active=1").get(id);
+// Chương gửi lên phải thuộc đúng lớp; không thì coi như chưa xếp chương
+const chapterInClass = (db, chapterId, classId) => (chapterId && db.prepare('SELECT id FROM chapters WHERE id=? AND class_id=?').get(chapterId, classId)?.id) || null;
+const VIDEO_TYPES = ['youtube', 'local', 'url'];
+function rmVideoFile(lesson) {
+  if (!lesson || lesson.video_type !== 'local' || !lesson.video_url) return;
+  try { fs.unlinkSync(path.join(__dirname, '../../uploads/videos', path.basename(lesson.video_url))); } catch { /* ignore */ }
+}
 
 // Thêm 1 học sinh vào class_students, giữ đúng vị trí trong danh sách của lớp:
 // - Lớp CHƯA từng kéo thả (custom_student_order=0): thứ tự hiển thị luôn tính lại theo bảng chữ cái
@@ -46,11 +55,13 @@ function insertStudentSorted(db, classId, studentId, fullName, customOrder) {
 }
 
 // ── Students ───────────────────────────────────────────────────────────
+// Học sinh của giáo viên: do mình tạo HOẶC đang học lớp mình phụ trách (admin tạo / xếp lớp cũng thấy)
+const OWN_STUDENT = '(created_by=? OR id IN (SELECT cs.student_id FROM class_students cs JOIN classes cl ON cl.id=cs.class_id WHERE cl.teacher_id=? AND cl.active=1))';
 router.get('/students', (req, res) => {
   const db = getDb();
   let q = "SELECT id,username,full_name,parent_phone,created_at FROM users WHERE role='student' AND active=1";
   const p = [];
-  if (req.user.role === 'teacher') { q += ' AND created_by=?'; p.push(req.user.id); }
+  if (req.user.role === 'teacher') { q += ` AND ${OWN_STUDENT}`; p.push(req.user.id, req.user.id); }
   const students = db.prepare(q + ' ORDER BY full_name').all(...p);
 
   // Gắn danh sách lớp mỗi học sinh đang học
@@ -172,7 +183,9 @@ router.get('/overview', (req, res) => {
     const avgs = [...classAverages(db, c.id).values()].map((v) => v.avg).filter((v) => v !== null);
     return { ...c, class_avg: avgs.length ? Math.round((avgs.reduce((a, b) => a + b, 0) / avgs.length) * 10) / 10 : null };
   });
-  res.json({ today, week, to_grade: toGrade, ai_pending: aiPending, upcoming, classes, day: { from: dayFrom, to: dayTo } });
+  const studentTotal = db.prepare(`SELECT COUNT(*) c FROM users WHERE role='student' AND active=1${req.user.role === 'teacher' ? ` AND ${OWN_STUDENT}` : ''}`)
+    .get(...(req.user.role === 'teacher' ? [req.user.id, req.user.id] : [])).c;
+  res.json({ student_total: studentTotal, today, week, to_grade: toGrade, ai_pending: aiPending, upcoming, classes, day: { from: dayFrom, to: dayTo } });
 });
 
 // ── Courses (teacher can create & manage own courses) ──────────────────
@@ -211,6 +224,9 @@ router.post('/courses', (req, res) => {
 router.post('/courses/:courseId/thumbnail', uploadCourseThumbnail.single('thumbnail'), (req, res) => {
   if (!req.file) return res.status(400).json({ message: 'Cần file ảnh' });
   const db = getDb();
+  const course = db.prepare('SELECT created_by FROM courses WHERE id=?').get(req.params.courseId);
+  if (!course) { discardUploads(req); return res.status(404).json({ message: 'Không tìm thấy khóa học' }); }
+  if (req.user.role === 'teacher' && course.created_by !== req.user.id) { discardUploads(req); return res.status(403).json({ message: 'Forbidden' }); }
   db.prepare('UPDATE courses SET thumbnail=? WHERE id=?').run(req.file.filename, req.params.courseId);
   res.json({ thumbnail: req.file.filename });
 });
@@ -403,6 +419,7 @@ router.post('/classes/:id/students', (req, res) => {
   if (!cls) return res.status(404).json({ message: 'Không tìm thấy lớp' });
   if (req.user.role === 'teacher' && cls.teacher_id !== req.user.id) return res.status(403).json({ message: 'Forbidden' });
 
+  if (student_id && !activeStudent(db, student_id)) return res.status(404).json({ message: 'Không tìm thấy học sinh' });
   let sid = student_id;
   // Nếu không có student_id → tạo tài khoản học sinh mới
   if (!sid) {
@@ -419,7 +436,7 @@ router.post('/classes/:id/students', (req, res) => {
   }
 
   try {
-    const name = full_name || db.prepare('SELECT full_name FROM users WHERE id=?').get(sid).full_name;
+    const name = db.prepare('SELECT full_name FROM users WHERE id=?').get(sid).full_name;
     insertStudentSorted(db, req.params.id, sid, name, cls.custom_student_order);
     res.status(201).json({ message: 'Đã thêm học sinh vào lớp', student_id: sid });
   } catch (e) {
@@ -465,9 +482,13 @@ router.post('/classes/:id/students/bulk', (req, res) => {
         return;
       }
 
-      const existingUser = db.prepare('SELECT id,full_name,parent_phone FROM users WHERE username=?').get(username);
+      const existingUser = db.prepare('SELECT id,full_name,parent_phone,role,active FROM users WHERE username=?').get(username);
       let studentId;
       if (existingUser) {
+        if (existingUser.role !== 'student' || !existingUser.active) {
+          errors.push({ row: line, username, reason: 'Tên đăng nhập đã được dùng cho tài khoản khác' });
+          return;
+        }
         // Chỉ coi là "cùng một học sinh" khi họ tên VÀ số điện thoại khớp toàn bộ với tài khoản đã có,
         // tránh gộp nhầm hai học sinh khác nhau chỉ vì trùng tên đăng nhập.
         const sameName = existingUser.full_name.trim() === full_name;
@@ -514,6 +535,13 @@ router.put('/students/:studentId/move', (req, res) => {
   if (req.user.role === 'teacher' && target.teacher_id !== req.user.id) {
     return res.status(403).json({ message: 'Bạn không phụ trách lớp đích' });
   }
+  const student = activeStudent(db, req.params.studentId);
+  if (!student) return res.status(404).json({ message: 'Không tìm thấy học sinh' });
+  if (from_class_id) {
+    const from = db.prepare('SELECT teacher_id FROM classes WHERE id=?').get(from_class_id);
+    if (!from) return res.status(404).json({ message: 'Không tìm thấy lớp hiện tại' });
+    if (req.user.role === 'teacher' && from.teacher_id !== req.user.id) return res.status(403).json({ message: 'Bạn không phụ trách lớp hiện tại' });
+  }
   // đã ở lớp đích chưa
   const already = db.prepare('SELECT 1 FROM class_students WHERE class_id=? AND student_id=?').get(to_class_id, req.params.studentId);
   if (already) return res.status(400).json({ message: 'Học sinh đã ở lớp này' });
@@ -522,14 +550,16 @@ router.put('/students/:studentId/move', (req, res) => {
     if (from_class_id) {
       db.prepare('DELETE FROM class_students WHERE class_id=? AND student_id=?').run(from_class_id, req.params.studentId);
     }
-    const name = db.prepare('SELECT full_name FROM users WHERE id=?').get(req.params.studentId).full_name;
-    insertStudentSorted(db, to_class_id, req.params.studentId, name, target.custom_student_order);
+    insertStudentSorted(db, to_class_id, student.id, student.full_name, target.custom_student_order);
   })();
   res.json({ message: from_class_id ? 'Đã chuyển lớp' : 'Đã chỉ định lớp' });
 });
 
 router.delete('/classes/:id/students/:studentId', (req, res) => {
   const db = getDb();
+  const cls = canManageClass(db, req.user, req.params.id);
+  if (cls === null) return res.status(404).json({ message: 'Không tìm thấy lớp' });
+  if (cls === false) return res.status(403).json({ message: 'Forbidden' });
   db.prepare('DELETE FROM class_students WHERE class_id=? AND student_id=?').run(req.params.id, req.params.studentId);
   res.json({ message: 'Đã xóa' });
 });
@@ -550,12 +580,13 @@ router.post('/classes/:id/students/bulk-delete', (req, res) => {
   let purged = 0, kept = 0;
   db.transaction(() => {
     for (const sid of ids) {
-      db.prepare('DELETE FROM class_students WHERE class_id=? AND student_id=?').run(req.params.id, sid);
+      // Không thuộc lớp này thì bỏ qua — tuyệt đối không xóa tài khoản ngoài lớp
+      if (!db.prepare('DELETE FROM class_students WHERE class_id=? AND student_id=?').run(req.params.id, sid).changes) continue;
       const stillEnrolled = db.prepare('SELECT 1 FROM class_students WHERE student_id=? LIMIT 1').get(sid);
       if (!stillEnrolled) { hardDeleteStudent(db, sid); purged++; } else { kept++; }
     }
   })();
-  res.json({ message: `Đã xử lý ${ids.length} học sinh`, purged, kept });
+  res.json({ message: `Đã xử lý ${purged + kept} học sinh`, purged, kept });
 });
 
 // Đổi thứ tự học sinh trong lớp (kéo thả sắp xếp ở giao diện). Body: { student_ids: [...] } theo thứ tự mới.
@@ -757,7 +788,7 @@ router.post('/classes/:id/lessons', (req, res) => {
   if (req.user.role === 'teacher' && cls.teacher_id !== req.user.id) return res.status(403).json({ message: 'Forbidden' });
   const result = db.prepare(
     'INSERT INTO lessons (class_id,title,description,video_url,video_type,lesson_order,chapter_id) VALUES (?,?,?,?,?,?,?)'
-  ).run(req.params.id, title, description || null, video_url || null, video_type || null, lesson_order || 0, chapter_id || null);
+  ).run(req.params.id, title, description || null, video_url || null, VIDEO_TYPES.includes(video_type) ? video_type : null, lesson_order || 0, chapterInClass(db, chapter_id, cls.id));
   res.status(201).json({ id: result.lastInsertRowid, title });
 });
 
@@ -771,9 +802,9 @@ router.put('/lessons/:id', (req, res) => {
   if (title) { sets.push('title=?'); vals.push(title); }
   if (description !== undefined) { sets.push('description=?'); vals.push(description); }
   if (video_url !== undefined) { sets.push('video_url=?'); vals.push(video_url); }
-  if (video_type) { sets.push('video_type=?'); vals.push(video_type); }
+  if (VIDEO_TYPES.includes(video_type)) { sets.push('video_type=?'); vals.push(video_type); }
   if (lesson_order !== undefined) { sets.push('lesson_order=?'); vals.push(lesson_order); }
-  if (chapter_id !== undefined) { sets.push('chapter_id=?'); vals.push(chapter_id || null); }
+  if (chapter_id !== undefined) { sets.push('chapter_id=?'); vals.push(chapterInClass(db, chapter_id, lesson.class_id)); }
   if (sets.length > 0) { vals.push(req.params.id); db.prepare(`UPDATE lessons SET ${sets.join(',')} WHERE id=?`).run(...vals); }
   res.json({ message: 'Đã cập nhật' });
 });
@@ -791,14 +822,11 @@ function rmLessonFile(name) {
 
 router.delete('/lessons/:id', (req, res) => {
   const db = getDb();
-  const lesson = db.prepare('SELECT * FROM lessons WHERE id=?').get(req.params.id);
-  if (lesson) {
-    parseAttachments(lesson.attachments).forEach((a) => rmLessonFile(a.file));
-    if (lesson.video_type === 'local' && lesson.video_url) {
-      const v = path.join(__dirname, '../../uploads/videos', lesson.video_url);
-      if (fs.existsSync(v)) { try { fs.unlinkSync(v); } catch { /* ignore */ } }
-    }
-  }
+  const lesson = db.prepare('SELECT l.*,c.teacher_id FROM lessons l JOIN classes c ON l.class_id=c.id WHERE l.id=?').get(req.params.id);
+  if (!lesson) return res.status(404).json({ message: 'Không tìm thấy bài giảng' });
+  if (req.user.role === 'teacher' && lesson.teacher_id !== req.user.id) return res.status(403).json({ message: 'Forbidden' });
+  parseAttachments(lesson.attachments).forEach((a) => rmLessonFile(a.file));
+  rmVideoFile(lesson);
   db.prepare('DELETE FROM lessons WHERE id=?').run(req.params.id);
   res.json({ message: 'Đã xóa' });
 });
@@ -806,6 +834,10 @@ router.delete('/lessons/:id', (req, res) => {
 router.post('/lessons/:id/video', uploadVideo.single('video'), (req, res) => {
   if (!req.file) return res.status(400).json({ message: 'Cần file video' });
   const db = getDb();
+  const lesson = db.prepare('SELECT l.*,c.teacher_id FROM lessons l JOIN classes c ON l.class_id=c.id WHERE l.id=?').get(req.params.id);
+  if (!lesson) { discardUploads(req); return res.status(404).json({ message: 'Không tìm thấy bài giảng' }); }
+  if (req.user.role === 'teacher' && lesson.teacher_id !== req.user.id) { discardUploads(req); return res.status(403).json({ message: 'Forbidden' }); }
+  rmVideoFile(lesson); // thay video → xóa file cũ
   db.prepare("UPDATE lessons SET video_url=?,video_type='local' WHERE id=?").run(req.file.filename, req.params.id);
   res.json({ filename: req.file.filename });
 });

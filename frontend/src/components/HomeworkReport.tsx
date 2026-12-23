@@ -90,19 +90,26 @@ function InfoField({ type = 'text', value, placeholder, ariaLabel, style, onSave
 }) {
   const [text, setText] = useState(value);
   const [state, setState] = useState<'idle' | 'saving' | 'saved' | 'error'>('idle');
-  useEffect(() => { setText(value); }, [value]);
+  const lastSavedRef = useRef(value);
+  const inFlightRef = useRef<string | null>(null);
+  useEffect(() => { setText(value); lastSavedRef.current = value; }, [value]);
 
   const commit = async (v: string) => {
     const t = v.trim();
-    if (t === value) return;
+    // Chặn gửi 2 lần liên tiếp (vd: ô ngày bắn onChange rồi onBlur khi đang lưu)
+    if (t === lastSavedRef.current || t === inFlightRef.current) return;
+    inFlightRef.current = t;
     setState('saving');
     try {
       await onSave(t);
+      lastSavedRef.current = t;
       setState('saved');
       setTimeout(() => setState('idle'), 1200);
     } catch {
       setState('error');
-      setText(value);
+      setText(lastSavedRef.current);
+    } finally {
+      if (inFlightRef.current === t) inFlightRef.current = null;
     }
   };
 
@@ -307,6 +314,18 @@ function ReportCard({ hw, roster, isMobile, forPdf = false, downloading = false,
   const save = (m: MarkUpdate[]) => (onSaveMarks ? onSaveMarks(m) : Promise.resolve());
   const attCount = (k: Attendance) => roster.filter((s) => s.attendance === k).length;
   const unmarked = roster.filter((s) => !s.attendance);
+  const [bulkSaving, setBulkSaving] = useState(false);
+  const markAllPresent = async () => {
+    if (bulkSaving || unmarked.length === 0) return;
+    setBulkSaving(true);
+    try {
+      await save(unmarked.map((s) => ({ student_id: s.student_id, attendance: 'present' as Attendance })));
+    } catch {
+      // onSaveMarks đã báo lỗi
+    } finally {
+      setBulkSaving(false);
+    }
+  };
   const quizScores = roster.map((s) => s.quiz_score).filter((x) => x !== null && x !== undefined) as number[];
   const quizAvg = quizScores.length ? quizScores.reduce((a, b) => a + b, 0) / quizScores.length : null;
   // Điểm danh ở cột ngoài cùng bên phải
@@ -469,9 +488,10 @@ function ReportCard({ hw, roster, isMobile, forPdf = false, downloading = false,
               <span>· Điểm 10p TB: <strong style={{ color: '#1A1A2E' }}>{quizAvg === null ? '—' : fmt(Math.round(quizAvg * 100) / 100)}</strong>{quizScores.length > 0 && ` (${quizScores.length} HS)`}</span>
               {editable && unmarked.length > 0 && (
                 <button type="button" className="btn btn-ghost btn-sm" style={{ marginLeft: 'auto', gap: 5 }}
-                  onClick={() => save(unmarked.map((s) => ({ student_id: s.student_id, attendance: 'present' as Attendance }))).catch(() => {})}
+                  disabled={bulkSaving}
+                  onClick={markAllPresent}
                   title="Đánh dấu Đi học cho các bạn chưa điểm danh">
-                  <CheckCheck size={14} /> Tích đi học cho {unmarked.length} bạn còn lại
+                  <CheckCheck size={14} /> {bulkSaving ? 'Đang lưu...' : `Tích đi học cho ${unmarked.length} bạn còn lại`}
                 </button>
               )}
             </div>

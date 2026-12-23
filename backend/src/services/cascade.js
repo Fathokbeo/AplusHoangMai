@@ -1,6 +1,7 @@
 const path = require('path');
 const fs = require('fs');
-const { bestFilenames } = require('./bestAttempt');
+const { bestFilenames, parseBest } = require('./bestAttempt');
+const { removeGradedFiles } = require('./gradingPages');
 
 const UP = path.join(__dirname, '../../uploads');
 
@@ -17,18 +18,20 @@ function rmSubmissionFiles(sub) {
     try { JSON.parse(sub.files).forEach((name) => rmFile('submissions', name)); } catch {}
   }
   bestFilenames(sub).forEach((name) => rmFile('submissions', name)); // lần nộp điểm cao nhất đang cất
-
+  removeGradedFiles(sub.graded_pages); // ảnh bài đã chấm
+  removeGradedFiles((parseBest(sub.best_attempt) || {}).graded_pages);
 }
 
 // Xóa VĨNH VIỄN một học sinh: toàn bộ bài nộp (+ file), liên kết lớp, rồi tài khoản.
 // Dùng khi xóa lớp/khóa hoặc khi giáo viên xóa hàng loạt → tiết kiệm dữ liệu.
 function hardDeleteStudent(db, studentId) {
-  const subs = db.prepare('SELECT file_path,files,best_attempt FROM submissions WHERE student_id=?').all(studentId);
+  const subs = db.prepare('SELECT file_path,files,best_attempt,graded_pages FROM submissions WHERE student_id=?').all(studentId);
   subs.forEach(rmSubmissionFiles);
   db.prepare('DELETE FROM submissions WHERE student_id=?').run(studentId);
   db.prepare('DELETE FROM homework_attempts WHERE student_id=?').run(studentId);
   db.prepare('DELETE FROM homework_marks WHERE student_id=?').run(studentId);
   db.prepare('DELETE FROM class_students WHERE student_id=?').run(studentId);
+  db.prepare('DELETE FROM class_month_tests WHERE student_id=?').run(studentId);
   // Gỡ liên kết "người tạo" để không vướng ràng buộc, rồi xóa tài khoản
   db.prepare('UPDATE courses SET created_by=NULL WHERE created_by=?').run(studentId);
   db.prepare('UPDATE users SET created_by=NULL WHERE created_by=?').run(studentId);
@@ -45,7 +48,7 @@ function hardDeleteClass(db, classId, { purgeStudents = true } = {}) {
 
   const homeworks = db.prepare('SELECT id,pdf_file,answer_file FROM homework WHERE class_id=?').all(classId);
   for (const hw of homeworks) {
-    const subs = db.prepare('SELECT file_path,files,best_attempt FROM submissions WHERE homework_id=?').all(hw.id);
+    const subs = db.prepare('SELECT file_path,files,best_attempt,graded_pages FROM submissions WHERE homework_id=?').all(hw.id);
     subs.forEach(rmSubmissionFiles);
     db.prepare('DELETE FROM submissions WHERE homework_id=?').run(hw.id);
     db.prepare('DELETE FROM homework_attempts WHERE homework_id=?').run(hw.id);
@@ -78,6 +81,7 @@ function hardDeleteClass(db, classId, { purgeStudents = true } = {}) {
   }
 
   db.prepare('DELETE FROM class_students WHERE class_id=?').run(classId);
+  db.prepare('DELETE FROM class_month_tests WHERE class_id=?').run(classId);
   db.prepare('DELETE FROM classes WHERE id=?').run(classId);
 
   if (purgeStudents) {

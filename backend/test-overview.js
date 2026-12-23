@@ -69,7 +69,7 @@ const login = async (u, p) => (await req('POST', '/auth/login', { json: { userna
   r = await req('GET', '/public/top-students');
   const thisMonth = (r.data || []).find((m) => m.month === new Date().toISOString().slice(0, 7));
   ok('Bảng vàng trang chủ (không cần đăng nhập) có HS vừa có điểm', r.status === 200 && thisMonth && thisMonth.students.length > 0, JSON.stringify(thisMonth));
-  ok('Bảng vàng chỉ có họ tên, lớp, điểm, hạng', r.data.every((m) => m.students.every((s) => Object.keys(s).sort().join() === 'avg,classes,full_name,rank')));
+  ok('Bảng vàng chỉ có họ tên, ảnh, lớp, điểm, hạng', r.data.every((m) => m.students.every((s) => Object.keys(s).sort().join() === 'avatar,avg,classes,full_name,rank')));
   r = await req('GET', '/student/overview', { token: out });
   ok('HS ngoài lớp không thấy bài của lớp', r.status === 200 && !r.data.todo.some((x) => x.class_id === cls));
 

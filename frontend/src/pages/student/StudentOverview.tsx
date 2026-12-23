@@ -2,7 +2,7 @@ import { useState, useEffect, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import api from '../../lib/api';
 import { useAuth } from '../../contexts/AuthContext';
-import { ChevronRight, Timer, Trophy, PartyPopper, School, Play, CheckCircle, ClipboardCheck, BookMarked } from 'lucide-react';
+import { ChevronRight, Timer, Trophy, PartyPopper, School, Play, CheckCircle, ClipboardCheck, BookMarked, WifiOff } from 'lucide-react';
 import { formatDeadlineRemaining } from '../../lib/homeworkParts';
 import { SectionHeader, greeting, givenName, todayLabel, urgencyColor, scoreTone, EmptyState } from '../../components/overviewUi';
 import useIsMobile from '../../lib/useIsMobile';
@@ -16,8 +16,14 @@ export default function StudentOverview() {
   const [ov, setOv] = useState<any>(null);
   const [now, setNow] = useState(() => Date.now());
 
+  const [failed, setFailed] = useState(false);
+  const load = () => {
+    setFailed(false);
+    api.get('/student/overview').then((r) => setOv(r.data)).catch(() => setFailed(true));
+  };
+
   useEffect(() => {
-    api.get('/student/overview').then((r) => setOv(r.data)).catch(() => setOv({ todo: [], recent: [], classes: [] }));
+    load();
     const t = setInterval(() => setNow(Date.now()), 30000);
     return () => clearInterval(t);
   }, []);
@@ -30,6 +36,16 @@ export default function StudentOverview() {
     ? 'Bạn đã nộp hết bài tập đang mở. Tuyệt vời!'
     : `Bạn có ${todo.length} bài cần nộp — bài gần nhất còn ${formatDeadlineRemaining(new Date(next.due_date).getTime() - now)}.`;
 
+  // Lỗi mạng / máy chủ: nói rõ, không báo nhầm là "đã nộp hết bài"
+  if (failed && !ov) {
+    return (
+      <div className="fade-in" style={{ textAlign: 'center' }}>
+        <EmptyState icon={<WifiOff size={30} />} title="Chưa tải được dữ liệu" text="Kiểm tra kết nối mạng rồi thử lại." />
+        <button className="btn btn-primary" style={{ marginTop: 14 }} onClick={load}>Tải lại</button>
+      </div>
+    );
+  }
+
   return (
     <div className="fade-in">
       <div style={{ marginBottom: '1.5rem' }}>
@@ -38,26 +54,8 @@ export default function StudentOverview() {
         <p style={{ color: '#888', margin: '4px 0 0', fontSize: '0.9rem' }}>{subtitle}</p>
       </div>
 
-      {/* Luyện thêm: Thi thử + Đề cương (cũng có trên thanh menu) */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(260px, 100%), 1fr))', gap: 14, marginBottom: '2rem' }}>
-        <PracticeCard to="/student/mock-exams" icon={<ClipboardCheck size={22} />} color="#C62828" bg="#FFEBEE"
-          title="Thi thử" text="Làm đề thi thử theo khối, TSA / HSA — vào làm luôn, không cần điền thông tin, có điểm ngay." />
-        <PracticeCard to="/student/outlines" icon={<BookMarked size={22} />} color="#1565C0" bg="#E3F2FD"
-          title="Đề cương" text="Đề cương ôn tập theo lớp: video bài giảng, đáp án và video bài chữa." />
-      </div>
-
-      {/* Bảng xếp hạng tháng này của các lớp đang học */}
-      {classes.length > 0 && (
-        <section style={{ marginBottom: '2rem' }}>
-          <SectionHeader title={<>Bảng xếp hạng {monthLabel(ov?.month)}</>} />
-          {/* Mỗi lớp một thẻ dàn ngang hết bề rộng */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 14 }}>
-            {classes.map((c) => <ClassRankCard key={c.id} c={c} month={ov.month} lastMonth={ov.last_month} />)}
-          </div>
-        </section>
-      )}
-
-      <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'minmax(0, 1fr)' : 'minmax(0, 1.35fr) minmax(0, 1fr)', gap: 24, alignItems: 'start' }}>
+      {/* Việc cần làm + điểm mới: thứ học sinh vào xem đầu tiên nên đặt trên cùng */}
+      <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'minmax(0, 1fr)' : 'minmax(0, 1.35fr) minmax(0, 1fr)', gap: isMobile ? 20 : 24, alignItems: 'start', marginBottom: '2rem' }}>
         {/* Việc cần làm */}
         <section>
           <SectionHeader title="Việc cần làm" count={todo.length} />
@@ -115,8 +113,27 @@ export default function StudentOverview() {
         </section>
       </div>
 
+      {/* Luyện thêm: Thi thử + Đề cương (cũng có trên thanh menu) */}
+      <div style={{ display: 'grid', gridTemplateColumns: isMobile ? 'repeat(2, minmax(0, 1fr))' : 'repeat(auto-fit, minmax(260px, 1fr))', gap: isMobile ? 10 : 14, marginBottom: '2rem' }}>
+        <PracticeCard compact={isMobile} to="/student/mock-exams" icon={<ClipboardCheck size={22} />} color="#C62828" bg="#FFEBEE"
+          title="Thi thử" text="Làm đề thi thử theo khối, TSA / HSA — vào làm luôn, không cần điền thông tin, có điểm ngay." />
+        <PracticeCard compact={isMobile} to="/student/outlines" icon={<BookMarked size={22} />} color="#1565C0" bg="#E3F2FD"
+          title="Đề cương" text="Đề cương ôn tập theo lớp: video bài giảng, đáp án và video bài chữa." />
+      </div>
+
+      {/* Bảng xếp hạng tháng này của các lớp đang học */}
+      {classes.length > 0 && (
+        <section style={{ marginBottom: '2rem' }}>
+          <SectionHeader title={<>Bảng xếp hạng {monthLabel(ov?.month)}</>} />
+          {/* Mỗi lớp một thẻ dàn ngang hết bề rộng */}
+          <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr)', gap: 14 }}>
+            {classes.map((c) => <ClassRankCard key={c.id} c={c} month={ov.month} lastMonth={ov.last_month} />)}
+          </div>
+        </section>
+      )}
+
       {/* Lớp của tôi */}
-      <section style={{ marginTop: '2rem' }}>
+      <section>
         <SectionHeader title="Lớp của tôi" count={classes.length}
           action={<Link to="/student" style={{ color: '#C62828', fontSize: '0.85rem', fontWeight: 600, textDecoration: 'none', display: 'inline-flex', alignItems: 'center' }}>Tất cả <ChevronRight size={15} /></Link>} />
         {ov && classes.length === 0 ? (
@@ -152,15 +169,15 @@ export default function StudentOverview() {
 }
 
 // Thẻ lối tắt tới Thi thử / Đề cương
-function PracticeCard({ to, icon, color, bg, title, text }: { to: string; icon: ReactNode; color: string; bg: string; title: string; text: string }) {
+function PracticeCard({ to, icon, color, bg, title, text, compact }: { compact: boolean; to: string; icon: ReactNode; color: string; bg: string; title: string; text: string }) {
   return (
-    <Link to={to} className="card" style={{ padding: '1rem 1.15rem', display: 'flex', alignItems: 'center', gap: 14, textDecoration: 'none', color: 'inherit' }}>
-      <span style={{ width: 46, height: 46, borderRadius: 12, background: bg, color, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{icon}</span>
+    <Link to={to} className="card" style={{ padding: compact ? '0.75rem' : '1rem 1.15rem', display: 'flex', alignItems: 'center', gap: compact ? 10 : 14, textDecoration: 'none', color: 'inherit' }}>
+      <span style={{ width: compact ? 38 : 46, height: compact ? 38 : 46, borderRadius: 12, background: bg, color, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>{icon}</span>
       <span style={{ flex: 1, minWidth: 0 }}>
         <span style={{ display: 'block', fontWeight: 700, fontSize: '1.02rem', color: '#1A1A2E' }}>{title}</span>
-        <span style={{ display: 'block', fontSize: '0.82rem', color: '#888', marginTop: 2, lineHeight: 1.45 }}>{text}</span>
+        {!compact && <span style={{ display: 'block', fontSize: '0.82rem', color: '#777', marginTop: 2, lineHeight: 1.45 }}>{text}</span>}
       </span>
-      <ChevronRight size={18} color="#CCC" style={{ flexShrink: 0 }} />
+      {!compact && <ChevronRight size={18} color="#CCC" style={{ flexShrink: 0 }} />}
     </Link>
   );
 }

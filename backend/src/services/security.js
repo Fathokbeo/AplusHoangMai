@@ -52,11 +52,19 @@ function clearSessionCookie(res) {
   res.clearCookie(SESSION_COOKIE, { path: '/' });
 }
 
+// Giải token → người dùng; null nếu token sai/hết hạn HOẶC tài khoản đã bị khóa, bị xóa, đổi vai trò
+// (token sống 7 ngày nên phải hỏi lại DB, không thì khóa tài khoản xong người đó vẫn dùng tiếp được).
+function verifyActiveToken(token) {
+  let user;
+  try { user = jwt.verify(token, getJwtSecret()); } catch { return null; }
+  const row = getDb().prepare('SELECT role FROM users WHERE id=? AND active=1').get(user.id);
+  return row && row.role === user.role ? user : null;
+}
+
 // Lấy người dùng từ header Authorization hoặc cookie phiên; trả về null nếu không hợp lệ.
 function userFromRequest(req) {
   const token = req.headers.authorization?.split(' ')[1] || readCookie(req, SESSION_COOKIE);
-  if (!token) return null;
-  try { return jwt.verify(token, getJwtSecret()); } catch { return null; }
+  return token ? verifyActiveToken(token) : null;
 }
 
 // ── Chặn dò mật khẩu ──────────────────────────────────────────────────
@@ -139,6 +147,7 @@ module.exports = {
   setSessionCookie,
   clearSessionCookie,
   userFromRequest,
+  verifyActiveToken,
   loginBlockedFor,
   recordLoginFailure,
   clearLoginFailures,

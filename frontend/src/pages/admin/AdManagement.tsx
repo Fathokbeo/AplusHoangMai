@@ -26,8 +26,12 @@ export default function AdManagement() {
   useEffect(() => { fetchAds(); }, []);
 
   const fetchAds = async () => {
-    const { data } = await api.get('/admin/ads');
-    setAds(data);
+    try {
+      const { data } = await api.get('/admin/ads');
+      setAds(data);
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không thể tải danh sách quảng cáo');
+    }
   };
 
   const openCreate = () => {
@@ -61,7 +65,7 @@ export default function AdManagement() {
         body.append('link', form.link);
         body.append('order', form.order);
         if (file) body.append('image', file);
-        await api.put(`/admin/ads/${editing.id}`, { title: form.title, link: form.link, order: form.order });
+        await api.put(`/admin/ads/${editing.id}`, body);
         toast.success('Đã cập nhật');
       } else {
         const body = new FormData();
@@ -82,20 +86,28 @@ export default function AdManagement() {
   };
 
   const toggleActive = async (a: Ad) => {
-    await api.put(`/admin/ads/${a.id}`, { active: !a.active });
-    fetchAds();
+    try {
+      await api.put(`/admin/ads/${a.id}`, { active: !a.active });
+      fetchAds();
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không thể cập nhật trạng thái quảng cáo');
+    }
   };
 
   const deleteAd = async (a: Ad) => {
     if (!confirm('Xóa quảng cáo này?')) return;
-    await api.delete(`/admin/ads/${a.id}`);
-    toast.success('Đã xóa');
-    fetchAds();
+    try {
+      await api.delete(`/admin/ads/${a.id}`);
+      toast.success('Đã xóa');
+      fetchAds();
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không thể xóa quảng cáo');
+    }
   };
 
   return (
     <div className="fade-in">
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.5rem' }}>
+      <div className="page-head">
         <h1 className="page-title" style={{ margin: 0 }}>Quản lý quảng cáo</h1>
         <button className="btn btn-primary" onClick={openCreate}>
           <Plus size={16} /> Thêm quảng cáo
@@ -126,11 +138,11 @@ export default function AdManagement() {
               {a.link && <div style={{ fontSize: '0.78rem', color: '#888', marginBottom: 8, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{a.link}</div>}
               <div style={{ display: 'flex', gap: 6, alignItems: 'center' }}>
                 <span style={{ fontSize: '0.75rem', color: '#999', flex: 1 }}>Thứ tự: {a.ad_order}</span>
-                <button className="btn btn-ghost btn-sm btn-icon" onClick={() => toggleActive(a)} title={a.active ? 'Ẩn' : 'Hiện'}>
+                <button className="btn btn-ghost btn-sm btn-icon" onClick={() => toggleActive(a)} title={a.active ? 'Ẩn quảng cáo' : 'Hiện quảng cáo'} aria-label={a.active ? 'Ẩn quảng cáo' : 'Hiện quảng cáo'}>
                   {a.active ? <EyeOff size={14} /> : <Eye size={14} />}
                 </button>
-                <button className="btn btn-ghost btn-sm btn-icon" onClick={() => openEdit(a)}><Edit size={14} /></button>
-                <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} onClick={() => deleteAd(a)}><Trash2 size={14} /></button>
+                <button className="btn btn-ghost btn-sm btn-icon" onClick={() => openEdit(a)} title="Sửa quảng cáo" aria-label="Sửa quảng cáo"><Edit size={14} /></button>
+                <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} onClick={() => deleteAd(a)} title="Xóa quảng cáo" aria-label="Xóa quảng cáo"><Trash2 size={14} /></button>
               </div>
             </div>
           </div>

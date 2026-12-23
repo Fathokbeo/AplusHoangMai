@@ -4,13 +4,13 @@ const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const { getDb } = require('../db/database');
 const {
-  getJwtSecret, setSessionCookie, clearSessionCookie, userFromRequest,
+  getJwtSecret, setSessionCookie, clearSessionCookie, userFromRequest, verifyActiveToken,
   loginBlockedFor, recordLoginFailure, clearLoginFailures,
 } = require('../services/security');
 
 router.post('/login', (req, res) => {
-  const { username, password } = req.body;
-  if (!username || !password) {
+  const { username, password } = req.body || {};
+  if (typeof username !== 'string' || typeof password !== 'string' || !username || !password) {
     return res.status(400).json({ message: 'Vui lòng nhập tên đăng nhập và mật khẩu' });
   }
 
@@ -63,12 +63,9 @@ router.post('/logout', (req, res) => {
 router.get('/me', (req, res) => {
   const token = req.headers.authorization?.split(' ')[1];
   if (!token) return res.status(401).json({ message: 'Unauthorized' });
-  try {
-    const user = jwt.verify(token, getJwtSecret());
-    res.json(user);
-  } catch {
-    res.status(401).json({ message: 'Token không hợp lệ' });
-  }
+  const user = verifyActiveToken(token);
+  if (!user) return res.status(401).json({ message: 'Token không hợp lệ' });
+  res.json(user);
 });
 
 // Change own password
@@ -76,14 +73,13 @@ router.put('/change-password', (req, res) => {
   const token = req.headers.authorization?.split(' ')[1];
   if (!token) return res.status(401).json({ message: 'Unauthorized' });
 
-  let user;
-  try {
-    user = jwt.verify(token, getJwtSecret());
-  } catch {
-    return res.status(401).json({ message: 'Token không hợp lệ' });
-  }
+  const user = verifyActiveToken(token);
+  if (!user) return res.status(401).json({ message: 'Token không hợp lệ' });
 
-  const { old_password, new_password } = req.body;
+  const { old_password, new_password } = req.body || {};
+  if (typeof old_password !== 'string' || typeof new_password !== 'string' || !old_password || !new_password.trim()) {
+    return res.status(400).json({ message: 'Vui lòng nhập mật khẩu cũ và mật khẩu mới' });
+  }
   const db = getDb();
   const dbUser = db.prepare('SELECT * FROM users WHERE id=?').get(user.id);
 

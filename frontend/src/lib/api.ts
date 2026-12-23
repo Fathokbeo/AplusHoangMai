@@ -15,7 +15,8 @@ api.interceptors.response.use(
     if (err.response?.status === 401 && !isLoginRequest) {
       localStorage.removeItem('token');
       localStorage.removeItem('user');
-      window.location.href = '/login';
+      // /auth/session chạy ngầm ở mọi trang (kể cả trang công khai) → AuthContext tự xử lý, không chuyển trang
+      if (!err.config?.url?.includes('/auth/session')) window.location.href = '/login';
     }
     return Promise.reject(err);
   }

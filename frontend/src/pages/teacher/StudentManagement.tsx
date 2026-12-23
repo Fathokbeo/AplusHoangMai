@@ -33,8 +33,8 @@ export default function StudentManagement() {
     setFiltered(students.filter((s) => s.full_name.toLowerCase().includes(q) || s.username.toLowerCase().includes(q)));
   }, [students, search]);
 
-  const fetchStudents = () => api.get('/teacher/students').then((r) => setStudents(r.data));
-  const fetchClasses = () => api.get('/teacher/classes').then((r) => setClasses(r.data));
+  const fetchStudents = () => api.get('/teacher/students').then((r) => setStudents(r.data)).catch((err) => toast.error(err.response?.data?.message || 'Không tải được danh sách học sinh'));
+  const fetchClasses = () => api.get('/teacher/classes').then((r) => setClasses(r.data)).catch((err) => toast.error(err.response?.data?.message || 'Không tải được danh sách lớp'));
 
   const createStudent = async () => {
     if (!form.username || !form.password || !form.full_name) { toast.error('Điền đủ thông tin'); return; }
@@ -80,7 +80,7 @@ export default function StudentManagement() {
 
   return (
     <div className="fade-in">
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1.5rem' }}>
+      <div className="page-head">
         <h1 className="page-title" style={{ margin: 0 }}>Quản lý học sinh</h1>
         <button className="btn btn-primary" onClick={() => setModal(true)}><Plus size={16} /> Thêm học sinh</button>
       </div>
@@ -91,15 +91,15 @@ export default function StudentManagement() {
       </div>
 
       <div className="table-wrap">
-        <table>
+        <table className="table-cards">
           <thead><tr><th>#</th><th>Họ tên</th><th>Tên đăng nhập</th><th>Lớp học</th><th>Số điện thoại</th><th>Thao tác</th></tr></thead>
           <tbody>
             {filtered.map((s, i) => (
               <tr key={s.id}>
-                <td style={{ color: '#999' }}>{i + 1}</td>
-                <td><strong>{s.full_name}</strong></td>
-                <td style={{ color: '#888', fontFamily: 'monospace' }}>{s.username}</td>
-                <td>
+                <td className="tc-hide" style={{ color: '#999' }}>{i + 1}</td>
+                <td className="tc-main"><strong>{s.full_name}</strong></td>
+                <td data-label="Tên đăng nhập" style={{ color: '#888', fontFamily: 'monospace' }}>{s.username}</td>
+                <td data-label="Lớp học">
                   {s.classes && s.classes.length > 0 ? (
                     <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
                       {s.classes.map((c) => (
@@ -112,8 +112,8 @@ export default function StudentManagement() {
                     <span className="badge badge-gray" style={{ fontSize: '0.72rem' }}>Chưa có lớp</span>
                   )}
                 </td>
-                <td style={{ color: '#888' }}>{s.parent_phone || '—'}</td>
-                <td>
+                <td data-label="Số điện thoại" style={{ color: '#888' }}>{s.parent_phone || '—'}</td>
+                <td className="tc-actions">
                   {s.classes && s.classes.length > 0 ? (
                     <button className="btn btn-ghost btn-sm" onClick={() => openClassModal(s)} title="Đổi lớp">
                       <ArrowRightLeft size={13} /> Đổi lớp
@@ -126,7 +126,7 @@ export default function StudentManagement() {
                 </td>
               </tr>
             ))}
-            {filtered.length === 0 && <tr><td colSpan={6} style={{ textAlign: 'center', color: '#999', padding: '2rem' }}>Không có học sinh</td></tr>}
+            {filtered.length === 0 && <tr><td colSpan={6} style={{ textAlign: 'center', color: '#999', padding: '2rem' }}>{search ? 'Không tìm thấy học sinh phù hợp' : 'Chưa có học sinh'}</td></tr>}
           </tbody>
         </table>
       </div>

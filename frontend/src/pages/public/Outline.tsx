@@ -5,6 +5,7 @@ import PublicLayout from '../../components/PublicLayout';
 import PdfCanvasViewer from '../../components/PdfCanvasViewer';
 import useIsMobile from '../../lib/useIsMobile';
 import VideoPlayer from '../../components/VideoPlayer';
+import { toast } from '../../components/Toast';
 import { PAGE_MAX } from '../../lib/layout';
 import { MOCK_GRADES as GRADES } from '../../lib/mockInfoFields';
 import { useStudentLevels } from '../../lib/studentLevels';
@@ -98,7 +99,7 @@ export function OutlineBrowser({ basePath, only }: { basePath: string; only?: nu
   });
 
   useEffect(() => {
-    api.get('/public/outlines').then((r) => setAll(r.data)).catch(() => setAll([]));
+    api.get('/public/outlines').then((r) => setAll(r.data)).catch(() => { toast.error('Không thể tải danh sách đề cương'); setAll([]); });
     api.get('/public/outlines/sections').then((r) => setSections(r.data)).catch(() => setSections([]));
   }, []);
 
@@ -230,29 +231,28 @@ function viewItemsOf(o: OutlineData): ViewItem[] {
   ];
 }
 
-// Khung xem file: PDF vẽ bằng pdf.js (chạy được cả trên điện thoại) + nút phóng to/nhỏ; ảnh thì hiện thẳng
+// Khung xem file: PDF vẽ bằng pdf.js (chạy được cả trên điện thoại) + nút phóng to/nhỏ; ảnh thì ôm sát ảnh, không nền đen thừa
 function FileStage({ url, height }: { url: string; height: string }) {
   const [zoom, setZoom] = useState(1);
   useEffect(() => setZoom(1), [url]);
+  if (!isPdfUrl(url)) {
+    return (
+      <div style={{ background: '#F5F5F5', borderRadius: 12, overflow: 'hidden', display: 'flex', justifyContent: 'center' }}>
+        <img src={url} alt="" style={{ maxWidth: '100%', maxHeight: height, width: 'auto', height: 'auto', objectFit: 'contain', display: 'block' }} />
+      </div>
+    );
+  }
   return (
     <div style={{ position: 'relative', height, background: '#2A2A35', borderRadius: 12, overflow: 'hidden' }}>
-      {isPdfUrl(url) ? (
-        <>
-          <PdfCanvasViewer url={url} zoom={zoom} />
-          <div style={{
-            position: 'absolute', bottom: 14, right: 14, display: 'flex', alignItems: 'center', gap: 2,
-            background: 'rgba(32,32,40,0.72)', backdropFilter: 'blur(8px)', borderRadius: 99, boxShadow: '0 4px 16px rgba(0,0,0,0.35)', padding: 3,
-          }}>
-            <button type="button" className="zoom-pill-btn" title="Thu nhỏ" disabled={zoom <= ZOOM_MIN} onClick={() => setZoom((z) => Math.max(ZOOM_MIN, round2(z - ZOOM_STEP)))}><Minus size={15} /></button>
-            <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#fff', minWidth: 40, textAlign: 'center' }}>{Math.round(zoom * 100)}%</span>
-            <button type="button" className="zoom-pill-btn" title="Phóng to" disabled={zoom >= ZOOM_MAX} onClick={() => setZoom((z) => Math.min(ZOOM_MAX, round2(z + ZOOM_STEP)))}><Plus size={15} /></button>
-          </div>
-        </>
-      ) : (
-        <div style={{ width: '100%', height: '100%', overflow: 'auto', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', padding: 16 }}>
-          <img src={url} alt="" style={{ maxWidth: '100%', boxShadow: '0 2px 10px rgba(0,0,0,0.18)', background: 'white' }} />
-        </div>
-      )}
+      <PdfCanvasViewer url={url} zoom={zoom} />
+      <div style={{
+        position: 'absolute', bottom: 14, right: 14, display: 'flex', alignItems: 'center', gap: 2,
+        background: 'rgba(32,32,40,0.72)', backdropFilter: 'blur(8px)', borderRadius: 99, boxShadow: '0 4px 16px rgba(0,0,0,0.35)', padding: 3,
+      }}>
+        <button type="button" className="zoom-pill-btn" title="Thu nhỏ" aria-label="Thu nhỏ" disabled={zoom <= ZOOM_MIN} onClick={() => setZoom((z) => Math.max(ZOOM_MIN, round2(z - ZOOM_STEP)))}><Minus size={15} /></button>
+        <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#fff', minWidth: 40, textAlign: 'center' }}>{Math.round(zoom * 100)}%</span>
+        <button type="button" className="zoom-pill-btn" title="Phóng to" aria-label="Phóng to" disabled={zoom >= ZOOM_MAX} onClick={() => setZoom((z) => Math.min(ZOOM_MAX, round2(z + ZOOM_STEP)))}><Plus size={15} /></button>
+      </div>
     </div>
   );
 }
@@ -434,8 +434,12 @@ export function OutlineDetailLoader({ backBase }: { backBase: string }) {
   const navigate = useNavigate();
   const [o, setO] = useState<OutlineData | null | undefined>(undefined);
   useEffect(() => {
+    let cancelled = false;
     setO(undefined);
-    api.get(`/public/outlines/${id}`).then((r) => setO(r.data)).catch(() => setO(null));
+    api.get(`/public/outlines/${id}`)
+      .then((r) => { if (!cancelled) setO(r.data); })
+      .catch(() => { if (!cancelled) setO(null); });
+    return () => { cancelled = true; };
   }, [id]);
   if (o === undefined) return <div style={{ color: '#999' }}>Đang tải…</div>;
   if (o === null) return (

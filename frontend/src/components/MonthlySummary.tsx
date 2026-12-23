@@ -52,7 +52,7 @@ function TestInput({ value, onSave }: { value: number | null; onSave: (v: number
 
 // Bảng điểm — dùng cho cả màn hình (forPdf=false: cột có bề rộng tối thiểu, kéo ngang) và bản PDF
 // (forPdf=true: table-layout cố định, các cột điểm chia đều phần bề ngang còn lại → vừa khít trang A4 ngang)
-function ScoreTable({ data, forPdf, onSaveTest }: { data: any; forPdf: boolean; onSaveTest?: (sid: number, v: number | null) => Promise<void> }) {
+function ScoreTable({ data, forPdf, isMobile = false, onSaveTest }: { data: any; forPdf: boolean; isMobile?: boolean; onSaveTest?: (sid: number, v: number | null) => Promise<void> }) {
   const sessions: any[] = data.sessions;
   // Bản PDF: xếp học sinh theo hạng (hạng 1 trên cùng; chưa có hạng xuống cuối, giữ thứ tự lớp) và bỏ cột Hạng.
   // Màn hình: giữ đúng thứ tự sẵn có của lớp, có cột Hạng.
@@ -67,9 +67,11 @@ function ScoreTable({ data, forPdf, onSaveTest }: { data: any; forPdf: boolean; 
   const fs = forPdf ? (sessions.length > 10 ? 11 : 12.5) : 14;
   const th = { padding: forPdf ? '6px 3px' : '8px 6px', fontSize: fs * 0.82, fontWeight: 700, color: '#666', background: '#FAFAFA', borderBottom: '1px solid #EEE', borderLeft: '1px solid #F0F0F0', textAlign: 'center' as const, whiteSpace: 'nowrap' as const, textTransform: 'none' as const, letterSpacing: 0 };
   const td = { padding: forPdf ? '6px 3px' : '7px 6px', fontSize: fs, borderTop: '1px solid #F2F2F2', borderLeft: '1px solid #F5F5F5', textAlign: 'center' as const, whiteSpace: 'nowrap' as const };
-  // Màn hình: cột STT + Họ tên dính bên trái khi kéo ngang
+  // Màn hình: máy tính dính cả STT + Họ tên; điện thoại bỏ dính STT và thu gọn cột tên ~110px
   const stick = (left: number, bg: string) => (forPdf ? {} : { position: 'sticky' as const, left, zIndex: 1, background: bg });
-  const NAME_W = forPdf ? 190 : 180;
+  const stickStt = (bg: string) => (forPdf || isMobile ? {} : stick(0, bg));
+  const stickName = (bg: string) => (forPdf ? {} : stick(isMobile ? 0 : 34, bg));
+  const NAME_W = forPdf ? 190 : isMobile ? 110 : 180;
 
   return (
     <table style={{ borderCollapse: 'separate', borderSpacing: 0, width: forPdf ? '100%' : undefined, minWidth: forPdf ? undefined : '100%', tableLayout: forPdf ? 'fixed' : 'auto' }}>
@@ -82,8 +84,8 @@ function ScoreTable({ data, forPdf, onSaveTest }: { data: any; forPdf: boolean; 
       )}
       <thead>
         <tr>
-          <th rowSpan={2} style={{ ...th, ...stick(0, '#FAFAFA'), width: 34, minWidth: 34, maxWidth: 34, boxSizing: 'border-box', borderLeft: 'none' }}>STT</th>
-          <th rowSpan={2} style={{ ...th, ...stick(34, '#FAFAFA'), textAlign: 'left', minWidth: forPdf ? undefined : NAME_W }}>Họ và tên</th>
+          <th rowSpan={2} style={{ ...th, ...stickStt('#FAFAFA'), width: 34, minWidth: 34, maxWidth: 34, boxSizing: 'border-box', borderLeft: 'none' }}>STT</th>
+          <th rowSpan={2} style={{ ...th, ...stickName('#FAFAFA'), textAlign: 'left', minWidth: forPdf ? undefined : NAME_W, maxWidth: !forPdf && isMobile ? NAME_W : undefined }}>Họ và tên</th>
           {sessions.map((s, i) => (
             <th key={s.id} colSpan={2} title={s.title} style={{ ...th, color: '#1A1A2E', whiteSpace: 'normal', verticalAlign: 'top' }}>
               Buổi {i + 1}<span style={{ fontWeight: 500, color: '#999', fontSize: fs * 0.72 }}> · {dayLabel(s.day || s.created_at)}</span>
@@ -113,8 +115,8 @@ function ScoreTable({ data, forPdf, onSaveTest }: { data: any; forPdf: boolean; 
           const t = tone(avgOf(st));
           return (
             <tr key={st.id} data-pdf-break style={{ background: bg }}>
-              <td style={{ ...td, ...stick(0, bg), width: 34, minWidth: 34, maxWidth: 34, boxSizing: 'border-box', color: '#999', borderLeft: 'none' }}>{i + 1}</td>
-              <td style={{ ...td, ...stick(34, bg), textAlign: 'left', fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis' }} title={st.full_name}>{st.full_name}</td>
+              <td style={{ ...td, ...stickStt(bg), width: 34, minWidth: 34, maxWidth: 34, boxSizing: 'border-box', color: '#999', borderLeft: 'none' }}>{i + 1}</td>
+              <td style={{ ...td, ...stickName(bg), textAlign: 'left', fontWeight: 700, overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: !forPdf && isMobile ? NAME_W : undefined }} title={st.full_name}>{st.full_name}</td>
               {st.cells.map((c: any, k: number) => (
                 <Fragment key={k}>
                   <td style={{ ...td, fontWeight: 600, color: c.missing ? '#C62828' : c.btvn === null ? '#BBB' : '#1A1A2E' }} title={c.missing ? 'Quá hạn, chưa nộp bài' : undefined}>{fmt(c.btvn)}</td>
@@ -208,7 +210,7 @@ function Card({ data, isMobile, forPdf = false, months, onMonth, onDownload, onD
             : <>bạn chưa có điểm kiểm tra cuối tháng thì <strong>tạm chưa tính</strong> phần này (khi xuất file PDF sẽ tính 0). Kéo ngang bảng để xem đủ các buổi.</>}
         </div>
         <div style={{ border: '1px solid #EEE', borderRadius: 12, overflowX: forPdf ? 'visible' : 'auto', WebkitOverflowScrolling: 'touch' }}>
-          <ScoreTable data={data} forPdf={forPdf} onSaveTest={onSaveTest} />
+          <ScoreTable data={data} forPdf={forPdf} isMobile={isMobile} onSaveTest={onSaveTest} />
         </div>
       </div>
     </div>
@@ -287,19 +289,52 @@ const PDF_WIDTH = 1400;
 export default function MonthlySummary({ classId }: { classId: string | number }) {
   const isMobile = useIsMobile();
   const [data, setData] = useState<any>(null);
-  const [month, setMonth] = useState('');
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [sel, setSel] = useState<{ classId: string | number; month: string }>({ classId, month: '' });
+  const activeMonth = sel.classId === classId ? sel.month : '';
+  const [retryKey, setRetryKey] = useState(0);
   const [exporting, setExporting] = useState(false);
   const pdfRef = useRef<HTMLDivElement>(null);
+  const reqIdRef = useRef(0);
+  const dataClassRef = useRef(classId);
 
-  const load = (m = month) => api.get(`/teacher/classes/${classId}/monthly-summary`, { params: m ? { month: m } : {} })
-    .then((r) => { setData(r.data); setMonth(r.data.month); })
-    .catch((err) => toast.error(err.response?.data?.message || 'Không tải được tổng kết tháng'));
-  useEffect(() => { load(''); }, [classId]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    let cancelled = false;
+    const reqId = ++reqIdRef.current;
+    setData((d: any) => (dataClassRef.current === classId ? d : null)); // đổi tháng: giữ bảng cũ tới khi có bảng mới
+    dataClassRef.current = classId;
+    setLoadError(null);
+    api.get(`/teacher/classes/${classId}/monthly-summary`, { params: activeMonth ? { month: activeMonth } : {} })
+      .then((r) => {
+        if (cancelled || reqId !== reqIdRef.current) return;
+        setData(r.data);
+      })
+      .catch((err) => {
+        if (cancelled || reqId !== reqIdRef.current) return;
+        const msg = err.response?.data?.message || 'Không tải được tổng kết tháng';
+        setLoadError(msg);
+        toast.error(msg);
+      });
+    return () => { cancelled = true; };
+  }, [classId, activeMonth, retryKey]);
+
+  const reloadCurrent = async (m: string) => {
+    const reqId = ++reqIdRef.current;
+    try {
+      const r = await api.get(`/teacher/classes/${classId}/monthly-summary`, { params: m ? { month: m } : {} });
+      if (reqId !== reqIdRef.current) return;
+      setData(r.data);
+      setLoadError(null);
+    } catch (err: any) {
+      if (reqId !== reqIdRef.current) return;
+      toast.error(err.response?.data?.message || 'Không tải lại được tổng kết tháng');
+    }
+  };
 
   const saveTest = async (sid: number, v: number | null) => {
     try {
       await api.put(`/teacher/classes/${classId}/month-tests`, { month: data.month, scores: [{ student_id: sid, score: v }] });
-      await load(data.month); // ĐTB + hạng tính lại ở server
+      await reloadCurrent(data.month); // ĐTB + hạng tính lại ở server
     } catch (err: any) {
       toast.error(err.response?.data?.message || 'Không lưu được điểm kiểm tra');
       throw err;
@@ -324,11 +359,19 @@ export default function MonthlySummary({ classId }: { classId: string | number }
     return () => { cancelled = true; cancelAnimationFrame(frame); };
   }, [exporting]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  if (loadError && !data) {
+    return (
+      <div className="card" style={{ padding: '2rem', textAlign: 'center' }}>
+        <div style={{ color: '#C62828', fontWeight: 600, marginBottom: 12 }}>{loadError}</div>
+        <button className="btn btn-primary btn-sm" onClick={() => setRetryKey((k) => k + 1)}>Tải lại</button>
+      </div>
+    );
+  }
   if (!data) return <div style={{ padding: '2rem', textAlign: 'center', color: '#999' }}>Đang tải tổng kết tháng…</div>;
 
   return (
     <>
-      <Card data={data} isMobile={isMobile} months={data.months} onMonth={(m: string) => { setMonth(m); load(m); }}
+      <Card data={data} isMobile={isMobile} months={data.months} onMonth={(m: string) => { setSel({ classId, month: m }); setRetryKey((k) => k + 1); }}
         onDownload={() => setExporting(true)} downloading={exporting} onSaveTest={saveTest}
         onDownloadExcel={() => exportExcel(data).then(() => toast.success('Đã tải file Excel')).catch(() => toast.error('Không tạo được file Excel'))} />
       {exporting && (

@@ -19,9 +19,11 @@ export default function AssistantScheduleModal({ open, onClose, assistant, edita
   const [saving, setSaving] = useState(false);
 
   useEffect(() => {
-    setDraft(normalizeSchedule(assistant?.schedule));
-    setEditing(false);
-  }, [assistant]);
+    if (open) {
+      setDraft(normalizeSchedule(assistant?.schedule));
+      setEditing(false);
+    }
+  }, [open, assistant]);
 
   const cancelEdit = () => {
     setDraft(normalizeSchedule(assistant?.schedule));

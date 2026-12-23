@@ -11,12 +11,14 @@ export default function TeacherOverview() {
   const { user } = useAuth();
   const [summary, setSummary] = useState(' ');
   const [courses, setCourses] = useState<any[] | null>(null);
+  const [studentTotal, setStudentTotal] = useState<number | null>(null);
 
   useEffect(() => {
     api.get('/teacher/my-courses').then((r) => setCourses(r.data)).catch(() => setCourses([]));
   }, []);
 
   const onLoad = (ov: any) => {
+    setStudentTotal(ov.student_total ?? null);
     const parts: string[] = [];
     const today = (ov.today || []).length;
     parts.push(today ? `Hôm nay có ${today} bài đến hạn` : 'Hôm nay không có bài nào đến hạn');
@@ -28,7 +30,7 @@ export default function TeacherOverview() {
   const cards = courses ? [
     { label: 'Khóa học', value: courses.length, icon: BookOpen, color: '#C62828', bg: '#FFEBEE' },
     { label: 'Lớp học', value: courses.reduce((s, c) => s + (c.class_count || 0), 0), icon: School, color: '#1565C0', bg: '#E3F2FD' },
-    { label: 'Tổng học sinh', value: courses.reduce((s, c) => s + (c.student_count || 0), 0), icon: Users, color: '#2E7D32', bg: '#E8F5E9', link: '/teacher/students' },
+    { label: 'Tổng học sinh', value: studentTotal ?? '—', icon: Users, color: '#2E7D32', bg: '#E8F5E9', link: '/teacher/students' },
   ] : [];
 
   return (
@@ -54,9 +56,9 @@ export default function TeacherOverview() {
               </>
             );
             return link ? (
-              <Link key={label} to={link} className="stat-card" style={{ textDecoration: 'none', flex: '1 1 180px' }}>{body}</Link>
+              <Link key={label} to={link} className="stat-card" style={{ textDecoration: 'none' }}>{body}</Link>
             ) : (
-              <div key={label} className="stat-card" style={{ flex: '1 1 180px' }}>{body}</div>
+              <div key={label} className="stat-card">{body}</div>
             );
           })}
         </div>

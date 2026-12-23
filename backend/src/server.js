@@ -72,9 +72,14 @@ if (fs.existsSync(frontendDist)) {
 // Global error handler — always return JSON. Che bí mật (API key...) trước khi trả lỗi ra ngoài.
 app.use((err, req, res, next) => {
   const { redactSecrets } = require('./services/security');
+  // Lỗi tải file (multer) là lỗi phía người gửi: báo tiếng Việt, không trả 500
+  const status = err.name === 'MulterError' ? (err.code === 'LIMIT_FILE_SIZE' ? 413 : 400)
+    : /^Chỉ chấp nhận|chỉ nhận file/.test(err.message || '') ? 400 : (err.status || 500);
+  const UPLOAD_MSG = { LIMIT_FILE_SIZE: 'File quá lớn, vui lòng chọn file nhẹ hơn', LIMIT_FILE_COUNT: 'Gửi quá nhiều file trong một lần', LIMIT_UNEXPECTED_FILE: 'Có file không đúng ô hoặc quá số lượng cho phép' };
+  if (err.name === 'MulterError') return res.status(status).json({ message: UPLOAD_MSG[err.code] || 'Tải file lên không thành công' });
   const safe = redactSecrets(err.message || 'Lỗi server');
   console.error('[ERROR]', safe);
-  res.status(err.status || 500).json({ message: safe });
+  res.status(status).json({ message: safe });
 });
 
 app.listen(PORT, () => {

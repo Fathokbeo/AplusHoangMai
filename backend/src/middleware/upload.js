@@ -157,4 +157,10 @@ const uploadContent = {
   'activities': makeImageUpload('activities'),
 };
 
-module.exports = { uploadAd, uploadHomework, uploadSubmission, uploadVideo, uploadCourseThumbnail, uploadContent, uploadLessonFile, uploadAssistantPhoto, uploadStudentAvatar, uploadMockExam, uploadMockSubmission, uploadOutline };
+// Yêu cầu bị từ chối sau khi multer đã ghi file → xóa file vừa tải lên để không để lại rác trên đĩa.
+function discardUploads(req) {
+  const list = [req.file, ...(Array.isArray(req.files) ? req.files : Object.values(req.files || {}).flat())];
+  list.filter(Boolean).forEach((f) => { try { fs.unlinkSync(f.path); } catch { /* ignore */ } });
+}
+
+module.exports = { discardUploads, uploadAd, uploadHomework, uploadSubmission, uploadVideo, uploadCourseThumbnail, uploadContent, uploadLessonFile, uploadAssistantPhoto, uploadStudentAvatar, uploadMockExam, uploadMockSubmission, uploadOutline };

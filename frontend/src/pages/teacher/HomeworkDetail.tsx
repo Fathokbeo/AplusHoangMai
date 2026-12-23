@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import api from '../../lib/api';
-import { smartBackClick } from '../../lib/smartBack';
+import { smartBackClick, canGoBackInApp } from '../../lib/smartBack';
 import Modal from '../../components/Modal';
 import GradingDetails from '../../components/GradingDetails';
 import StructuredAnswerReview from '../../components/StructuredAnswerReview';
@@ -46,6 +46,7 @@ export default function HomeworkDetail() {
   const { id } = useParams();
   const navigate = useNavigate();
   const [hw, setHw] = useState<any>(null);
+  const [loadError, setLoadError] = useState<string | null>(null);
   const [gradeModal, setGradeModal] = useState(false);
   const [grading, setGrading] = useState<any>(null);
   const [gradeForm, setGradeForm] = useState({ score: '', feedback: '', lesson: '', lessonScope: 'homework' as 'homework' | 'all' });
@@ -54,6 +55,8 @@ export default function HomeworkDetail() {
   const [lessonsData, setLessonsData] = useState<{ lessons: any[]; hints: string[] } | null>(null);
   const [loading, setLoading] = useState(false);
   const [regrading, setRegrading] = useState<number | null>(null);
+  const [busyAction, setBusyAction] = useState<string | null>(null);
+  const reqIdRef = useRef(0);
   const [viewFiles, setViewFiles] = useState<string[] | null>(null);
   // Bài nộp đang mở ở chế độ "Xem bài chấm" (ảnh đã sửa + chi tiết từng câu + đối chiếu 2 lần AI chấm)
   const [viewGraded, setViewGraded] = useState<any>(null);
@@ -79,20 +82,48 @@ export default function HomeworkDetail() {
   // Cặp bài nghi chép đang mở ở chế độ so sánh 2 bài
   const [compare, setCompare] = useState<CopyFlag | null>(null);
 
-  useEffect(() => { fetchHw(); }, [id]);
+  useEffect(() => {
+    let cancelled = false;
+    const reqId = ++reqIdRef.current;
+    setHw(null);
+    setLoadError(null);
+    api.get(`/homework/${id}`)
+      .then(({ data }) => {
+        if (cancelled || reqId !== reqIdRef.current) return;
+        setHw(data);
+      })
+      .catch((err) => {
+        if (cancelled || reqId !== reqIdRef.current) return;
+        setLoadError(err.response?.data?.message || 'Không tải được thông tin bài tập');
+      });
+    return () => { cancelled = true; };
+  }, [id]);
 
-  // Tự làm mới khi còn bài đang được AI chấm nền, để cập nhật điểm
+  // Tự làm mới khi còn bài đang được AI chấm nền, để cập nhật điểm (lỗi nền thì giữ dữ liệu cũ, im lặng)
   useEffect(() => {
     const pending = hw?.submissions?.some((s: any) => s.grading_status === 'pending' || s.grading_status === 'grading'
       || (s.grading_status === 'scheduled' && hw?.soon_grading_at)); // đã hẹn chấm sớm → tự làm mới để thấy điểm
     if (!pending) return;
-    const t = setInterval(fetchHw, 8000);
-    return () => clearInterval(t);
-  }, [hw]);
+    let cancelled = false;
+    const t = setInterval(() => {
+      if (!cancelled) fetchHw(true);
+    }, 8000);
+    return () => { cancelled = true; clearInterval(t); };
+  }, [hw, id]);
 
-  const fetchHw = async () => {
-    const { data } = await api.get(`/homework/${id}`);
-    setHw(data);
+  const fetchHw = async (silent = false) => {
+    const reqId = ++reqIdRef.current;
+    if (!silent) setLoadError(null);
+    try {
+      const { data } = await api.get(`/homework/${id}`);
+      if (reqId !== reqIdRef.current) return;
+      setHw(data);
+    } catch (err: any) {
+      if (reqId !== reqIdRef.current || silent) return;
+      const msg = err.response?.data?.message || 'Không tải được thông tin bài tập';
+      if (!hw) setLoadError(msg);
+      else toast.error(msg);
+    }
   };
 
   // Điểm 10 phút / điểm danh: cập nhật ngay trên giao diện rồi lưu; lỗi → báo và tải lại số liệu thật
@@ -124,24 +155,32 @@ export default function HomeworkDetail() {
 
   const openGrade = (sub: any) => {
     setGrading(sub);
-    setGradeForm({ score: sub.score ?? '', feedback: sub.feedback ?? '', lesson: '', lessonScope: 'homework' });
+    setGradeForm({ score: sub.score != null ? String(sub.score) : '', feedback: sub.feedback ?? '', lesson: '', lessonScope: 'homework' });
     setGradeModal(true);
   };
 
   const saveGrade = async () => {
-    if (gradeForm.score === '') { toast.error('Nhập điểm'); return; }
+    if (loading) return;
+    const raw = String(gradeForm.score).trim();
+    if (!raw) { toast.error('Vui lòng nhập điểm'); return; }
+    const score = Number(raw.replace(',', '.'));
+    const maxScore = Number(hw?.max_score);
+    if (!Number.isFinite(score) || score < 0 || (Number.isFinite(maxScore) && score > maxScore)) {
+      toast.error(`Điểm phải là số từ 0 đến ${hw.max_score}`);
+      return;
+    }
     setLoading(true);
     try {
       await api.put(`/submissions/${grading.id}/grade`, {
-        score: parseFloat(gradeForm.score), feedback: gradeForm.feedback,
+        score, feedback: gradeForm.feedback,
         // Bài AI đã chấm: lý do sửa điểm → AI học để lần sau chấm đúng hơn
         lesson: gradeForm.lesson, lesson_scope: gradeForm.lessonScope,
       });
       toast.success('Đã lưu điểm');
       setGradeModal(false);
       fetchHw();
-    } catch {
-      toast.error('Lỗi');
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không lưu được điểm');
     } finally {
       setLoading(false);
     }
@@ -151,22 +190,26 @@ export default function HomeworkDetail() {
     try {
       const { data } = await api.get(`/homework/${id}/ai-lessons`);
       setLessonsData(data);
-    } catch { toast.error('Không tải được kinh nghiệm chấm'); }
+    } catch (err: any) { toast.error(err.response?.data?.message || 'Không tải được kinh nghiệm chấm'); }
   };
   const openLessons = () => { setLessonsOpen(true); loadLessons(); };
   const removeLesson = async (l: any) => {
+    const key = `lesson-${l.id}`;
+    if (busyAction === key) return;
     if (!confirm('Xoá kinh nghiệm này? AI sẽ không áp dụng nó nữa.')) return;
-    try { await api.delete(`/ai-lessons/${l.id}`); loadLessons(); } catch (err: any) { toast.error(err.response?.data?.message || 'Không xoá được'); }
+    setBusyAction(key);
+    try { await api.delete(`/ai-lessons/${l.id}`); loadLessons(); } catch (err: any) { toast.error(err.response?.data?.message || 'Không xoá được'); } finally { setBusyAction(null); }
   };
 
   // Chấm ngay các bài đang chờ đợt chấm gom (chạy nền, điểm cập nhật dần)
   const [gradingNow, setGradingNow] = useState(false);
   const gradeNow = async () => {
+    if (gradingNow) return;
     setGradingNow(true);
     try {
       const { data } = await api.post(`/homework/${id}/grade-now`);
       toast.success(data.message);
-      setTimeout(fetchHw, 3000);
+      setTimeout(() => fetchHw(true), 3000);
     } catch (err: any) {
       toast.error(err.response?.data?.message || 'Không gửi được yêu cầu chấm');
     } finally {
@@ -241,6 +284,17 @@ export default function HomeworkDetail() {
     toast.success('Đã xuất file Excel');
   };
 
+  if (loadError && !hw) {
+    return (
+      <div className="card" style={{ padding: '2rem', textAlign: 'center', margin: '1rem auto', maxWidth: 460 }}>
+        <div style={{ color: '#C62828', fontWeight: 600, marginBottom: 14 }}>{loadError}</div>
+        <div style={{ display: 'flex', justifyContent: 'center', gap: 10 }}>
+          <button className="btn btn-primary btn-sm" onClick={() => fetchHw(false)}>Tải lại</button>
+          <button className="btn btn-ghost btn-sm" onClick={() => (canGoBackInApp() ? navigate(-1) : navigate('/teacher'))}>Quay lại</button>
+        </div>
+      </div>
+    );
+  }
   if (!hw) return <div style={{ padding: '2rem', color: '#999', textAlign: 'center' }}>Đang tải...</div>;
 
   // Danh sách CẢ LỚP (kèm bài nộp nếu có), thứ tự khớp với danh sách học sinh của lớp (server đã sort)
@@ -250,7 +304,9 @@ export default function HomeworkDetail() {
   const submittedCount = roster.filter((s: any) => s.submission_id).length;
   const missingCount = roster.length - submittedCount;
   const scheduledCount = roster.filter((s: any) => s.grading_status === 'scheduled').length;
-  const graded = hw.submissions?.filter((s: any) => s.score !== null).length || 0;
+  const gradedRoster = roster.filter((s: any) => s.submission_id && s.score !== null && s.score !== undefined);
+  const graded = gradedRoster.length;
+  const avgScore = graded > 0 ? (gradedRoster.reduce((a: number, s: any) => a + Number(s.score), 0) / graded).toFixed(1) : '—';
   // ── Bài cần thầy cô chú ý: không tự viết tay (0đ) / nghi không tự viết tay / nghi chép bài ──
   const copyFlags: CopyFlag[] = hw.copy_flags || [];
   const activeFlags = copyFlags.filter((f) => !f.dismissed && (f.confirmed || f.ai_verdict !== 'no'));
@@ -288,45 +344,60 @@ export default function HomeworkDetail() {
   const attentionUnresolved = attentionCount > 0;
   const subName = (subId: number, fallback?: string | null) => rosterBySub.get(subId)?.full_name || fallback || `Bài #${subId}`;
   const setHandwriting = async (s: any, verdict: 'not_handwritten' | 'handwritten') => {
+    const key = `hw-${s.submission_id}`;
+    if (busyAction === key) return;
     if (verdict === 'not_handwritten' && !window.confirm('Xác nhận bài không tự viết tay? Bài sẽ bị 0 điểm (học sinh thấy sau hạn nộp).')) return;
+    setBusyAction(key);
     try {
       const res = await api.post(`/homework/${id}/submissions/${s.submission_id}/handwriting`, { verdict });
       toast.success(res.data.message);
       fetchHw();
-    } catch (err: any) { toast.error(err.response?.data?.message || 'Không cập nhật được'); }
+    } catch (err: any) { toast.error(err.response?.data?.message || 'Không cập nhật được'); } finally { setBusyAction(null); }
   };
   const undismissCopyFlag = async (f: CopyFlag) => {
+    const key = `copy-${f.id}`;
+    if (busyAction === key) return;
+    setBusyAction(key);
     try {
       await api.post(`/homework/${id}/copy-flags/${f.id}/undismiss`);
       toast.success('Đã mở lại cờ nghi chép cho cặp này');
       setCompare(null);
       fetchHw();
-    } catch (err: any) { toast.error(err.response?.data?.message || 'Không mở lại cờ được'); }
+    } catch (err: any) { toast.error(err.response?.data?.message || 'Không mở lại cờ được'); } finally { setBusyAction(null); }
   };
   const dismissCopyFlag = async (f: CopyFlag) => {
+    const key = `copy-${f.id}`;
+    if (busyAction === key) return;
+    setBusyAction(key);
     try {
       await api.post(`/homework/${id}/copy-flags/${f.id}/dismiss`);
       toast.success('Đã bỏ cờ nghi chép cho cặp này');
       setCompare(null);
       fetchHw();
-    } catch (err: any) { toast.error(err.response?.data?.message || 'Không bỏ cờ được'); }
+    } catch (err: any) { toast.error(err.response?.data?.message || 'Không bỏ cờ được'); } finally { setBusyAction(null); }
   };
   const confirmCopyFlag = async (f: CopyFlag) => {
+    const key = `copy-${f.id}`;
+    if (busyAction === key) return;
     if (!window.confirm('Xác nhận 2 em chép bài? Cả 2 bài sẽ bị 0 điểm và học sinh thấy ngay; còn hạn thì các em vẫn nộp lại được.')) return;
+    setBusyAction(key);
     try {
       await api.post(`/homework/${id}/copy-flags/${f.id}/confirm`);
       toast.success('Đã xác nhận chép bài (0 điểm cả 2 bài)');
       setCompare(null);
       fetchHw();
-    } catch (err: any) { toast.error(err.response?.data?.message || 'Không xác nhận được'); }
+    } catch (err: any) { toast.error(err.response?.data?.message || 'Không xác nhận được'); } finally { setBusyAction(null); }
   };
   const unconfirmCopyFlag = async (f: CopyFlag) => {
+    const key = `copy-${f.id}`;
+    if (busyAction === key) return;
+    setBusyAction(key);
     try {
       await api.post(`/homework/${id}/copy-flags/${f.id}/unconfirm`);
       toast.success('Đã bỏ xác nhận chép bài và khôi phục điểm');
       setCompare(null);
       fetchHw();
-    } catch (err: any) { toast.error(err.response?.data?.message || 'Không bỏ xác nhận được'); }
+    } catch (err: any) { toast.error(err.response?.data?.message || 'Không bỏ xác nhận được'); } finally { setBusyAction(null); }
   };
   // Hết bài cần chú ý mà vẫn đang chọn tab "Cần chú ý" → hiện tất cả
   const effFilter = filter === 'attention' && attentionCount === 0 ? 'all' : filter;
@@ -365,7 +436,7 @@ export default function HomeworkDetail() {
     <div className="fade-in">
       {/* Header */}
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 12, marginBottom: '1.5rem' }}>
-        <Link to={`/teacher/classes/${hw.class_id}`} onClick={smartBackClick(navigate)} title="Quay lại trang trước" style={{ color: '#888', textDecoration: 'none', display: 'flex', alignItems: 'center', marginTop: 4 }}>
+        <Link to={`/teacher/classes/${hw.class_id}`} onClick={smartBackClick(navigate)} title="Quay lại trang trước" aria-label="Quay lại trang trước" style={{ color: '#888', textDecoration: 'none', display: 'flex', alignItems: 'center', marginTop: 4 }}>
           <ChevronLeft size={18} />
         </Link>
         <div style={{ flex: 1 }}>
@@ -398,16 +469,14 @@ export default function HomeworkDetail() {
         <div className="stat-card">
           <div className="stat-icon" style={{ background: '#FFF3E0' }}><Star size={18} color="#E65100" /></div>
           <div>
-            <div className="stat-value" style={{ color: '#E65100' }}>
-              {graded > 0 ? (hw.submissions.filter((s: any) => s.score !== null).reduce((a: number, s: any) => a + s.score, 0) / graded).toFixed(1) : '—'}
-            </div>
+            <div className="stat-value" style={{ color: '#E65100' }}>{avgScore}</div>
             <div className="stat-label">Điểm TB</div>
           </div>
         </div>
         {hw.due_date && (
           <div className="stat-card">
             <div className="stat-icon" style={{ background: '#F3E5F5' }}><Clock size={18} color="#6A1B9A" /></div>
-            <div><div style={{ fontSize: '0.9rem', fontWeight: 700, color: '#6A1B9A' }}>{new Date(hw.due_date).toLocaleDateString('vi-VN')}</div><div className="stat-label">Hạn nộp</div></div>
+            <div><div style={{ fontSize: '0.9rem', fontWeight: 700, color: '#6A1B9A' }}>{new Date(hw.due_date).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit', year: 'numeric' })}</div><div className="stat-label">Hạn nộp</div></div>
           </div>
         )}
         {hw.max_attempts && (
@@ -439,7 +508,7 @@ export default function HomeworkDetail() {
         <h2 className="section-title" style={{ margin: 0 }}>Danh sách lớp</h2>
         <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
           {/* Bộ lọc trạng thái nộp */}
-          <div style={{ display: 'flex', gap: 4, background: '#F5F5F5', padding: 4, borderRadius: 10 }}>
+          <div className="tab-strip" style={{ display: 'flex', gap: 4, background: '#F5F5F5', padding: 4, borderRadius: 10 }}>
             {([
               { key: 'all', label: `Tất cả (${roster.length})` },
               { key: 'submitted', label: `Đã nộp (${submittedCount})` },
@@ -447,7 +516,7 @@ export default function HomeworkDetail() {
               ...(attentionCount > 0 ? [{ key: 'attention', label: `Cần chú ý (${attentionCount})` }] : []),
               { key: 'review', label: 'Nhận xét' },
             ] as { key: typeof filter; label: string }[]).map(({ key, label }) => (
-              <button key={key} className="btn btn-sm" onClick={() => setFilter(key)}
+              <button key={key} className="btn btn-sm" onClick={() => setFilter(key)} aria-current={effFilter === key}
                 style={{ background: effFilter === key ? 'white' : 'transparent', boxShadow: effFilter === key ? '0 2px 6px rgba(0,0,0,0.08)' : 'none', color: key === 'attention' || effFilter === key ? '#C62828' : '#888', fontWeight: key === 'attention' ? 700 : undefined, border: 'none' }}>
                 {key === 'attention' && <AlertTriangle size={12} style={{ marginRight: 4 }} />}{label}
               </button>
@@ -504,11 +573,11 @@ export default function HomeworkDetail() {
                         GV ĐÃ XÁC NHẬN · 0đ
                       </span>
                     ) : (
-                      <button className="btn btn-sm" style={{ background: '#C62828', color: 'white', border: 'none', fontWeight: 700, whiteSpace: 'nowrap' }} onClick={() => setHandwriting(s, 'not_handwritten')}>
+                      <button className="btn btn-sm" disabled={busyAction === `hw-${s.submission_id}`} style={{ background: '#C62828', color: 'white', border: 'none', fontWeight: 700, whiteSpace: 'nowrap' }} onClick={() => setHandwriting(s, 'not_handwritten')}>
                         Đúng, không tự viết tay
                       </button>
                     )}
-                    <button className="btn btn-ghost btn-sm" style={{ whiteSpace: 'nowrap' }} onClick={() => setHandwriting(s, 'handwritten')}
+                    <button className="btn btn-ghost btn-sm" disabled={busyAction === `hw-${s.submission_id}`} style={{ whiteSpace: 'nowrap' }} onClick={() => setHandwriting(s, 'handwritten')}
                       title="Bài tự viết tay → khôi phục điểm">
                       Bài tự viết tay
                     </button>
@@ -540,20 +609,20 @@ export default function HomeworkDetail() {
                           ĐÃ XÁC NHẬN CHÉP · 0đ
                         </span>
                         {(!hasCopyZero(rosterBySub.get(f.sub_a)) || !hasCopyZero(rosterBySub.get(f.sub_b))) && (
-                          <button className="btn btn-sm" style={{ background: '#C62828', color: 'white', border: 'none', fontWeight: 700, whiteSpace: 'nowrap' }} onClick={() => confirmCopyFlag(f)}>
+                          <button className="btn btn-sm" disabled={busyAction === `copy-${f.id}`} style={{ background: '#C62828', color: 'white', border: 'none', fontWeight: 700, whiteSpace: 'nowrap' }} onClick={() => confirmCopyFlag(f)}>
                             Xác nhận lại
                           </button>
                         )}
-                        <button className="btn btn-ghost btn-sm" style={{ whiteSpace: 'nowrap' }} onClick={() => unconfirmCopyFlag(f)}>
+                        <button className="btn btn-ghost btn-sm" disabled={busyAction === `copy-${f.id}`} style={{ whiteSpace: 'nowrap' }} onClick={() => unconfirmCopyFlag(f)}>
                           Bỏ xác nhận
                         </button>
                       </>
                     ) : (
-                      <button className="btn btn-sm" style={{ background: '#C62828', color: 'white', border: 'none', fontWeight: 700, whiteSpace: 'nowrap' }} onClick={() => confirmCopyFlag(f)}>
+                      <button className="btn btn-sm" disabled={busyAction === `copy-${f.id}`} style={{ background: '#C62828', color: 'white', border: 'none', fontWeight: 700, whiteSpace: 'nowrap' }} onClick={() => confirmCopyFlag(f)}>
                         Xác nhận chép bài
                       </button>
                     )}
-                    <button className="btn btn-ghost btn-sm" style={{ whiteSpace: 'nowrap' }} onClick={() => dismissCopyFlag(f)}>
+                    <button className="btn btn-ghost btn-sm" disabled={busyAction === `copy-${f.id}`} style={{ whiteSpace: 'nowrap' }} onClick={() => dismissCopyFlag(f)}>
                       <ShieldOff size={13} /> Không phải chép
                     </button>
                   </div>
@@ -581,7 +650,7 @@ export default function HomeworkDetail() {
                   <button className="btn btn-secondary btn-sm" style={{ whiteSpace: 'nowrap' }} onClick={() => openStudent(s)}>
                     <Eye size={13} /> Xem bài
                   </button>
-                  <button className="btn btn-ghost btn-sm" style={{ whiteSpace: 'nowrap' }} onClick={() => setHandwriting(s, verdict === 'handwritten' ? 'not_handwritten' : 'handwritten')}
+                  <button className="btn btn-ghost btn-sm" disabled={busyAction === `hw-${s.submission_id}`} style={{ whiteSpace: 'nowrap' }} onClick={() => setHandwriting(s, verdict === 'handwritten' ? 'not_handwritten' : 'handwritten')}
                     title={verdict === 'handwritten' ? 'Đổi ý: bài không tự viết tay → 0 điểm' : 'Đổi ý: bài tự viết tay → khôi phục điểm'}>
                     {verdict === 'handwritten' ? 'Đổi: không tự viết tay' : 'Đổi: bài tự viết tay'}
                   </button>
@@ -600,7 +669,7 @@ export default function HomeworkDetail() {
                   <button className="btn btn-secondary btn-sm" style={{ whiteSpace: 'nowrap' }} onClick={() => setCompare(f)}>
                     <Columns2 size={13} /> So sánh 2 bài
                   </button>
-                  <button className="btn btn-ghost btn-sm" style={{ whiteSpace: 'nowrap' }} onClick={() => undismissCopyFlag(f)}>
+                  <button className="btn btn-ghost btn-sm" disabled={busyAction === `copy-${f.id}`} style={{ whiteSpace: 'nowrap' }} onClick={() => undismissCopyFlag(f)}>
                     Mở lại cờ
                   </button>
                 </div>
@@ -614,7 +683,7 @@ export default function HomeworkDetail() {
         <div style={{ marginTop: 12 }}><HomeworkReport hw={hw} roster={roster} onSaveMarks={saveMarks} onSaveInfo={saveReportInfo} /></div>
       ) : (
       <div className="table-wrap" style={{ marginTop: 12 }}>
-        <table>
+        <table className="table-cards">
           <thead>
             <tr>
               <th>Học sinh</th>
@@ -636,7 +705,7 @@ export default function HomeworkDetail() {
               const att = attention.get(s.student_id);
               return (
                 <tr key={s.student_id} style={att ? { background: '#FFF1F1' } : undefined}>
-                  <td style={att ? { borderLeft: '4px solid #C62828' } : undefined}>
+                  <td className="tc-main" style={att ? { borderLeft: '4px solid #C62828' } : undefined}>
                     <strong>{s.full_name}</strong><div style={{ fontSize: '0.76rem', color: '#999' }}>{s.username}</div>
                     {att && (
                       <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3, marginTop: 4 }}>
@@ -679,7 +748,7 @@ export default function HomeworkDetail() {
                       </div>
                     )}
                   </td>
-                  <td>
+                  <td data-label="Trạng thái">
                     {submitted
                       ? <>
                           <span className="badge badge-green" style={{ whiteSpace: 'nowrap' }}><CheckCircle size={10} style={{ marginRight: 4 }} />Đã nộp</span>
@@ -689,15 +758,15 @@ export default function HomeworkDetail() {
                         ? <span className="badge badge-red" style={{ whiteSpace: 'nowrap' }}><XCircle size={10} style={{ marginRight: 4 }} />Chưa nộp bài</span>
                         : <span className="badge badge-gray">Chưa nộp</span>}
                   </td>
-                  <td style={{ fontSize: '0.8rem', color: '#777', whiteSpace: 'nowrap' }}>
+                  <td data-label="Nộp lúc" className={at ? undefined : 'tc-hide'} style={{ fontSize: '0.8rem', color: '#777', whiteSpace: 'nowrap' }}>
                     {at ? (
-                      <>
+                      <div>
                         {at.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })} · {at.toLocaleDateString('vi-VN', { day: '2-digit', month: '2-digit' })}
                         <div style={{ fontSize: '0.7rem', color: '#aaa' }}>Lần {s.submit_count || 1}{hw.max_attempts ? `/${hw.max_attempts}` : ''}</div>
-                      </>
+                      </div>
                     ) : '—'}
                   </td>
-                  <td>
+                  <td data-label="Bài làm" className={submitted ? undefined : 'tc-hide'}>
                     {graded.length > 0 ? (
                       <button className="btn btn-ghost btn-sm" style={{ whiteSpace: 'nowrap', color: '#C62828' }} onClick={() => openStudent(s)}
                         title={review?.needs_teacher ? (review.note || 'Hai lần AI chấm lệch nhau nhiều — nên xem lại') : 'Ảnh bài làm đã chấm bút đỏ (đã xoay, sắp đúng thứ tự trang)'}>
@@ -712,7 +781,7 @@ export default function HomeworkDetail() {
                       <span style={{ fontSize: '0.78rem', color: '#6A1B9A' }}>Đã làm bài</span>
                     ) : '—'}
                   </td>
-                  <td style={{ whiteSpace: 'nowrap' }}>
+                  <td data-label="Điểm" className={submitted || isOverdue ? undefined : 'tc-hide'} style={{ whiteSpace: 'nowrap' }}>
                     {submitted ? (
                       s.score !== null ? (
                         <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
@@ -741,7 +810,7 @@ export default function HomeworkDetail() {
                       </span>
                     ) : <span style={{ color: '#ccc' }}>—</span>}
                   </td>
-                  <td>
+                  <td className="tc-actions">
                     <div style={{ display: 'flex', gap: 6, justifyContent: 'flex-end', flexWrap: 'nowrap' }}>
                       {submitted && (
                         <button className="btn btn-secondary btn-sm" style={{ whiteSpace: 'nowrap' }} onClick={() => openGrade({ ...s, id: s.submission_id })}>
@@ -749,13 +818,14 @@ export default function HomeworkDetail() {
                         </button>
                       )}
                       {submitted && aiGradable && (fileUrls.length > 0 || s.structured_answers) && (
-                        <button className="btn btn-ghost btn-sm" onClick={() => regrade(s.submission_id)} disabled={regrading === s.submission_id} title="Chấm lại bằng AI">
+                        <button className="btn btn-ghost btn-sm" onClick={() => regrade(s.submission_id)} disabled={regrading === s.submission_id} title="Chấm lại bằng AI" aria-label="Chấm lại bằng AI">
                           <Bot size={14} style={{ color: '#6A1B9A' }} />
                           {regrading === s.submission_id && '...'}
                         </button>
                       )}
                       <button className="btn btn-ghost btn-sm" style={{ whiteSpace: 'nowrap' }} onClick={() => setSubmitFor(s)}
-                        title={submitted ? 'Nộp lại hộ học sinh (chụp ảnh / chọn file)' : 'Nộp hộ học sinh (chụp ảnh / chọn file)'}>
+                        title={submitted ? 'Nộp lại hộ học sinh (chụp ảnh / chọn file)' : 'Nộp hộ học sinh (chụp ảnh / chọn file)'}
+                        aria-label={submitted ? 'Nộp lại hộ học sinh' : 'Nộp hộ học sinh'}>
                         <Camera size={14} />{!submitted && ' Nộp hộ'}
                       </button>
                     </div>
@@ -775,11 +845,11 @@ export default function HomeworkDetail() {
       )}
 
       {/* Grade Modal */}
-      <Modal open={gradeModal} onClose={() => setGradeModal(false)} title={`Chấm điểm: ${grading?.full_name}`}
-        footer={<><button className="btn btn-ghost" onClick={() => setGradeModal(false)}>Hủy</button><button className="btn btn-primary" onClick={saveGrade} disabled={loading}>Lưu điểm</button></>}>
+      <Modal open={gradeModal} onClose={() => !loading && setGradeModal(false)} title={`Chấm điểm: ${grading?.full_name}`}
+        footer={<><button className="btn btn-ghost" onClick={() => setGradeModal(false)} disabled={loading}>Hủy</button><button className="btn btn-primary" onClick={saveGrade} disabled={loading}>{loading ? 'Đang lưu...' : 'Lưu điểm'}</button></>}>
         <div className="form-group">
           <label className="label">Điểm (tối đa {hw.max_score})</label>
-          <input className="input" type="number" min={0} max={hw.max_score} step={0.5} value={gradeForm.score} onChange={(e) => setGradeForm({ ...gradeForm, score: e.target.value })} />
+          <input className="input" type="text" inputMode="decimal" placeholder={`0 – ${hw.max_score}`} value={gradeForm.score} onChange={(e) => setGradeForm({ ...gradeForm, score: e.target.value })} />
         </div>
         <div className="form-group">
           <label className="label">Nhận xét</label>
@@ -805,13 +875,19 @@ export default function HomeworkDetail() {
             <Eye size={13} /> Xem bài nộp{submissionFileUrls(grading).length > 1 ? ` (${submissionFileUrls(grading).length})` : ''}
           </button>
         )}
-        {grading?.structured_answers && <StructuredAnswerReview partsConfig={hw.parts_config} structuredAnswers={grading.structured_answers} />}
+        {grading?.structured_answers && (
+          <StructuredAnswerReview
+            partsConfig={hw.parts_config}
+            hsaConfig={hw.exam_type === 'hsa' ? hw.hsa_config : undefined}
+            structuredAnswers={grading.structured_answers}
+          />
+        )}
         {grading?.grading_details && <GradingDetails details={grading.grading_details} />}
       </Modal>
 
       {/* Nộp hộ học sinh */}
       <SubmitForStudentModal open={!!submitFor} onClose={() => setSubmitFor(null)} homeworkId={id!} student={submitFor}
-        resubmit={!!submitFor?.submission_id} onDone={fetchHw} />
+        resubmit={!!submitFor?.submission_id} onDone={() => fetchHw()} />
 
       {/* Sổ kinh nghiệm chấm AI của bài tập */}
       <Modal open={lessonsOpen} onClose={() => setLessonsOpen(false)} title="Kinh nghiệm chấm AI"
@@ -831,7 +907,7 @@ export default function HomeworkDetail() {
                 {l.homework_id ? 'Chỉ bài này' : 'Mọi bài tập'} · {l.created_by_name || '—'}{l.context ? ` · ${l.context}` : ''}
               </div>
             </div>
-            <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} onClick={() => removeLesson(l)} title="Xoá"><XCircle size={14} /></button>
+            <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} disabled={busyAction === `lesson-${l.id}`} onClick={() => removeLesson(l)} title="Xóa kinh nghiệm" aria-label="Xóa kinh nghiệm"><XCircle size={14} /></button>
           </div>
         ))}
         <div style={{ fontWeight: 700, margin: '12px 0 6px' }}>Lỗi nhiều học sinh mắc ở đề này (AI tự thống kê)</div>

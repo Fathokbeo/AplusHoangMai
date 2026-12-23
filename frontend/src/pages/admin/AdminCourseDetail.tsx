@@ -18,16 +18,21 @@ export default function AdminCourseDetail() {
   const [loading, setLoading] = useState(false);
 
   useEffect(() => {
-    fetchCourse();
-  }, [courseId]);
+    let cancelled = false;
+    setCourse(null);
+    fetchCourse(() => cancelled);
+    return () => { cancelled = true; };
+  }, [courseId]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const fetchCourse = async () => {
+  const fetchCourse = async (isCancelled?: () => boolean) => {
     try {
       const { data } = await api.get(`/admin/courses/${courseId}/detail`);
-      setCourse(data);
-    } catch {
-      toast.error('Không thể tải khóa học');
-      navigate('/admin/courses');
+      if (!isCancelled?.()) setCourse(data);
+    } catch (err: any) {
+      if (!isCancelled?.()) {
+        toast.error(err.response?.data?.message || 'Không thể tải khóa học');
+        navigate('/admin/courses');
+      }
     }
   };
 
@@ -77,9 +82,13 @@ export default function AdminCourseDetail() {
       `Học sinh CHỈ thuộc lớp này sẽ bị XÓA VĨNH VIỄN (tài khoản + dữ liệu) để tiết kiệm dữ liệu; ` +
       `học sinh còn học lớp khác chỉ bị gỡ khỏi lớp này.\nKhông thể khôi phục.`
     )) return;
-    await api.delete(`/teacher/classes/${cls.id}`);
-    toast.success('Đã xóa');
-    fetchCourse();
+    try {
+      await api.delete(`/teacher/classes/${cls.id}`);
+      toast.success('Đã xóa');
+      fetchCourse();
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không thể xóa lớp học');
+    }
   };
 
   if (!course) return (
@@ -120,7 +129,7 @@ export default function AdminCourseDetail() {
         </div>
       )}
 
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: '1rem' }}>
+      <div className="page-head">
         <h2 style={{ margin: 0, fontSize: '1rem', fontWeight: 700, color: '#1A1A2E' }}>Các lớp học trong khóa</h2>
         <button className="btn btn-primary btn-sm" onClick={openCreate}>
           <Plus size={14} /> Thêm lớp
@@ -156,10 +165,10 @@ export default function AdminCourseDetail() {
                     Chi tiết <ChevronRight size={13} />
                   </button>
                 </Link>
-                <button className="btn btn-ghost btn-sm btn-icon" onClick={() => openEdit(cls)}>
+                <button className="btn btn-ghost btn-sm btn-icon" onClick={() => openEdit(cls)} title="Sửa lớp học" aria-label="Sửa lớp học">
                   <Edit size={14} />
                 </button>
-                <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} onClick={() => deleteClass(cls)}>
+                <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} onClick={() => deleteClass(cls)} title="Xóa lớp học" aria-label="Xóa lớp học">
                   <Trash2 size={14} />
                 </button>
               </div>

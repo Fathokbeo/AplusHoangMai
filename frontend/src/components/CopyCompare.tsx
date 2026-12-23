@@ -51,6 +51,12 @@ export default function CopyCompare({ flag, subA, subB, onClose, onDismiss, onCo
   onUndismiss?: () => void | Promise<void>;
 }) {
   const [wide, setWide] = useState(typeof window !== 'undefined' ? window.innerWidth >= 900 : true);
+  const [busy, setBusy] = useState(false);
+  const run = async (fn?: () => void | Promise<void>) => {
+    if (!fn || busy) return;
+    setBusy(true);
+    try { await fn(); } finally { setBusy(false); }
+  };
   useEffect(() => {
     const onResize = () => setWide(window.innerWidth >= 900);
     const onKey = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
@@ -112,7 +118,7 @@ export default function CopyCompare({ flag, subA, subB, onClose, onDismiss, onCo
                   ✓ Đã xác nhận không chép bài
                 </span>
                 {onUndismiss && (
-                  <button className="btn btn-ghost btn-sm" onClick={() => onUndismiss()} title="Mở lại cờ nghi chép cho cặp này">
+                  <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => run(onUndismiss)} title="Mở lại cờ nghi chép cho cặp này">
                     Mở lại cờ
                   </button>
                 )}
@@ -123,25 +129,25 @@ export default function CopyCompare({ flag, subA, subB, onClose, onDismiss, onCo
                   ĐÃ XÁC NHẬN CHÉP · 0đ
                 </span>
                 {onConfirm && (!hasCopyZero(subA) || !hasCopyZero(subB)) && (
-                  <button className="btn btn-sm" style={{ background: '#C62828', color: 'white', border: 'none', fontWeight: 700, whiteSpace: 'nowrap' }}
-                    onClick={() => onConfirm()} title="Có em đã nộp lại bài mới — bấm để xác nhận phạt lại">
+                  <button className="btn btn-sm" disabled={busy} style={{ background: '#C62828', color: 'white', border: 'none', fontWeight: 700, whiteSpace: 'nowrap' }}
+                    onClick={() => run(onConfirm)} title="Có em đã nộp lại bài mới — bấm để xác nhận phạt lại">
                     Xác nhận lại
                   </button>
                 )}
                 {onUnconfirm && (
-                  <button className="btn btn-ghost btn-sm" onClick={() => onUnconfirm()} title="Bỏ xác nhận chép bài và khôi phục điểm cũ">
+                  <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => run(onUnconfirm)} title="Bỏ xác nhận chép bài và khôi phục điểm cũ">
                     Bỏ xác nhận
                   </button>
                 )}
               </>
             ) : onConfirm && (
-              <button className="btn btn-sm" style={{ background: '#C62828', color: 'white', border: 'none', fontWeight: 700, whiteSpace: 'nowrap' }}
-                onClick={() => onConfirm()} title="Xác nhận 2 em chép bài (0 điểm cả 2 bài, HS thấy ngay)">
+              <button className="btn btn-sm" disabled={busy} style={{ background: '#C62828', color: 'white', border: 'none', fontWeight: 700, whiteSpace: 'nowrap' }}
+                onClick={() => run(onConfirm)} title="Xác nhận 2 em chép bài (0 điểm cả 2 bài, HS thấy ngay)">
                 Xác nhận chép bài
               </button>
             )}
             {!flag.dismissed && (
-              <button className="btn btn-ghost btn-sm" onClick={() => onDismiss()} title="Bỏ cờ nghi chép cho cặp này (chấm lại cũng không hiện lại)">
+              <button className="btn btn-ghost btn-sm" disabled={busy} onClick={() => run(onDismiss)} title="Bỏ cờ nghi chép cho cặp này (chấm lại cũng không hiện lại)">
                 <ShieldOff size={13} /> Không phải chép
               </button>
             )}

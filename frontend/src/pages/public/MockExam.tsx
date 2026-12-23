@@ -99,7 +99,11 @@ function StudentNotice({ name }: { name: string }) {
 function StudentMockResults({ cat, sections }: { cat: string; sections: any[] }) {
   const navigate = useNavigate();
   const [rows, setRows] = useState<any[] | null>(null);
-  useEffect(() => { api.get('/student/mock-attempts').then((r) => setRows(r.data)).catch(() => setRows([])); }, []);
+  useEffect(() => {
+    api.get('/student/mock-attempts')
+      .then((r) => setRows(r.data))
+      .catch(() => { toast.error('Không thể tải kết quả thi thử'); setRows([]); });
+  }, []);
   if (!rows) return <div style={{ color: '#999' }}>Đang tải…</div>;
   const isTrack = !GRADES.includes(Number(cat));
   const list = rows.filter((a) => (isTrack ? a.track === cat : !a.track && (!a.grade || Number(a.grade) === Number(cat))));
@@ -223,7 +227,7 @@ export function MockExamList({ embedded = false, levels }: { embedded?: boolean;
   const hasInfo = !!savedInfo(fields);
 
   useEffect(() => {
-    api.get('/public/mock-exams').then((r) => setAllExams(r.data)).catch(() => setAllExams([]));
+    api.get('/public/mock-exams').then((r) => setAllExams(r.data)).catch(() => { toast.error('Không thể tải danh sách đề thi thử'); setAllExams([]); });
     api.get('/public/mock-exams/sections').then((r) => setSections(r.data)).catch(() => setSections([]));
   }, []);
 
@@ -307,7 +311,7 @@ export function MockExamList({ embedded = false, levels }: { embedded?: boolean;
     return (
       <button key={c} type="button" onClick={() => pickCat(c)} className="btn btn-sm"
         style={{
-          borderRadius: 99, padding: '0.45rem 1rem', fontWeight: 700,
+          borderRadius: 99, padding: '0.45rem 1rem', fontWeight: 700, whiteSpace: 'nowrap', flexShrink: 0,
           background: on ? accent : 'white', color: on ? 'white' : '#444',
           border: on ? `1px solid ${accent}` : '1px solid #E0E0E0', boxShadow: on ? '0 2px 8px rgba(0,0,0,0.18)' : 'none',
         }}>
@@ -339,9 +343,9 @@ export function MockExamList({ embedded = false, levels }: { embedded?: boolean;
         )}
 
         {/* Chọn khối lớp / kỳ thi */}
-        <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 16, alignItems: 'center' }}>
+        <div className="tab-strip" style={{ display: 'flex', gap: 8, marginBottom: 16, alignItems: 'center' }}>
           {shownGrades.map((g) => chip(String(g), `Lớp ${g}`, '#C62828'))}
-          {shownGrades.length > 0 && shownTracks.length > 0 && <span style={{ width: 1, height: 26, background: '#E0E0E0', margin: '0 4px' }} />}
+          {shownGrades.length > 0 && shownTracks.length > 0 && <span style={{ width: 1, height: 26, background: '#E0E0E0', margin: '0 4px', flexShrink: 0 }} />}
           {shownTracks.map((t) => chip(t.key, t.label, '#1565C0'))}
         </div>
 
@@ -393,8 +397,8 @@ export function MockExamList({ embedded = false, levels }: { embedded?: boolean;
       <Modal open={!!form} onClose={() => setForm(null)} size="lg"
         title={form && form.exam ? `Thông tin học sinh — ${form.exam.title}` : 'Thông tin học sinh'}
         footer={<>
-          <button className="btn btn-ghost" onClick={() => setForm(null)}>Hủy</button>
-          <button className="btn btn-primary" onClick={confirmInfo} disabled={!fields}>
+          <button className="btn btn-ghost" style={{ whiteSpace: 'nowrap', flexShrink: 0 }} onClick={() => setForm(null)}>Hủy</button>
+          <button className="btn btn-primary" style={{ whiteSpace: 'nowrap', flexShrink: 0 }} onClick={confirmInfo} disabled={!fields}>
             {form && form.exam ? <>Bắt đầu làm bài <ChevronRight size={16} /></> : 'Lưu thông tin'}
           </button>
         </>}>
@@ -447,12 +451,19 @@ type Step = 'ready' | 'exam' | 'result';
 
 export default function MockExamTake() {
   const { id = '' } = useParams();
-  const navigate = useNavigate();
+  return <MockExamTakeInner key={id} id={id} />;
+}
+
+function MockExamTakeInner({ id }: { id: string }) {
   const fields = useInfoFields();
   const { user, loading: authLoading } = useAuth();
   const isStudent = user?.role === 'student';
   const listPath = isStudent ? '/student/mock-exams' : '/thi-thu'; // học sinh quay về trang Thi thử trong khung học sinh
+  const [, setInfoTick] = useState(0);
   const info = savedInfo(fields);
+  const [editOpen, setEditOpen] = useState(false);
+  const [editInfo, setEditInfo] = useState<InfoValues>(() => storedInfo());
+  const [editTouched, setEditTouched] = useState<Record<string, boolean>>({});
   const [exam, setExam] = useState<any>(null);
   const [notFound, setNotFound] = useState(false);
   // Đã nộp đề này trên máy này → mở thẳng màn kết quả
@@ -466,25 +477,39 @@ export default function MockExamTake() {
   const [attempt, setAttempt] = useState<{ id: number; token: string } | null>(() => store.get(resultKey(id)));
 
   useEffect(() => {
-    api.get(`/public/mock-exams/${id}`).then((r) => setExam(r.data)).catch(() => setNotFound(true));
+    let cancelled = false;
+    api.get(`/public/mock-exams/${id}`)
+      .then((r) => { if (!cancelled) setExam(r.data); })
+      .catch(() => { if (!cancelled) setNotFound(true); });
+    return () => { cancelled = true; };
   }, [id]);
 
   // Màn kết quả: hỏi điểm định kỳ cho tới khi chấm xong
   useEffect(() => {
     if (step !== 'result' || !attempt) return;
     let stop = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
     const tick = async () => {
       try {
         const { data } = await api.get(`/public/mock-exams/attempts/${attempt.id}`, { params: { token: attempt.token } });
         if (stop) return;
         setResult(data);
-        if (data.grading_status === 'pending' || data.grading_status === 'grading') setTimeout(tick, 4000);
-      } catch {
-        if (!stop) { store.del(resultKey(id)); setAttempt(null); setStep('ready'); }
+        if (data.grading_status === 'pending' || data.grading_status === 'grading') timer = setTimeout(tick, 4000);
+      } catch (err: any) {
+        if (stop) return;
+        const status = err?.response?.status;
+        if (status === 404 || status === 403) {
+          store.del(resultKey(id));
+          setAttempt(null);
+          setStep('ready');
+        } else {
+          // Lỗi mạng hoặc 5xx: giữ token và thử lại ở lần sau
+          timer = setTimeout(tick, 5000);
+        }
       }
     };
     tick();
-    return () => { stop = true; };
+    return () => { stop = true; if (timer) clearTimeout(timer); };
   }, [step, attempt, id]);
 
   const isHsa = exam?.exam_type === 'hsa';
@@ -538,10 +563,29 @@ export default function MockExamTake() {
   };
   const retake = () => { store.del(resultKey(id)); setAttempt(null); setResult(null); setStep('ready'); };
 
+  const openEditInfo = () => {
+    setEditInfo(storedInfo());
+    setEditTouched({});
+    setEditOpen(true);
+  };
+
+  const saveEditInfo = () => {
+    if (!fields) return;
+    setEditTouched(Object.fromEntries(fields.map((f) => [f.key, true])));
+    if (Object.keys(validateInfoValues(fields, editInfo)).length) {
+      toast.error('Vui lòng điền đủ và đúng thông tin học sinh');
+      return;
+    }
+    store.set(INFO_KEY, editInfo);
+    setEditOpen(false);
+    setInfoTick((t) => t + 1);
+  };
+
   // Chưa điền đủ thông tin học sinh → về /thi-thu điền rồi làm luôn đề này (trừ khi đang xem lại kết quả đã nộp)
   if (fields && !authLoading && !isStudent && !info && !attempt) return <Navigate to={`/thi-thu?lam=${id}`} replace />;
 
-  if (notFound) return (
+  const viewingResult = step === 'result' && !!attempt;
+  if (notFound && !viewingResult) return (
     <PublicLayout>
       <div style={{ maxWidth: 560, margin: '4rem auto', textAlign: 'center', padding: '0 1rem' }}>
         <h1 className="page-title">Đề thi không còn mở</h1>
@@ -550,7 +594,7 @@ export default function MockExamTake() {
       </div>
     </PublicLayout>
   );
-  if (!exam) return <PublicLayout><div style={{ padding: '4rem', textAlign: 'center', color: '#999' }}>Đang tải đề…</div></PublicLayout>;
+  if (!exam && !viewingResult) return <PublicLayout><div style={{ padding: '4rem', textAlign: 'center', color: '#999' }}>Đang tải đề…</div></PublicLayout>;
 
   return (
     <PublicLayout>
@@ -558,22 +602,26 @@ export default function MockExamTake() {
         <Link to={listPath} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: '#888', textDecoration: 'none', fontSize: '0.85rem' }}>
           <ArrowLeft size={15} /> Các đề thi thử
         </Link>
-        <h1 className="page-title" style={{ margin: '8px 0 6px' }}>{exam.title}</h1>
-        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
-          <span className="badge badge-purple">{partsSummary(exam)}</span>
-          <span className="badge badge-gray"><Clock size={11} style={{ marginRight: 4 }} />{exam.time_limit_minutes ? `${exam.time_limit_minutes} phút` : 'Không giới hạn thời gian'}</span>
-          <span className="badge badge-gray">Thang {exam.max_score} điểm</span>
-          {exam.has_pdf && <span className="badge badge-gray"><FileText size={11} style={{ marginRight: 4 }} />Có đề PDF</span>}
-        </div>
-        {exam.description && <p style={{ color: '#666', lineHeight: 1.6, margin: '12px 0 0', fontSize: '0.9rem' }}>{exam.description}</p>}
+        <h1 className="page-title" style={{ margin: '8px 0 6px' }}>{exam?.title || result?.exam_title || 'Kết quả thi thử'}</h1>
+        {exam && (
+          <>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+              <span className="badge badge-purple">{partsSummary(exam)}</span>
+              <span className="badge badge-gray"><Clock size={11} style={{ marginRight: 4 }} />{exam.time_limit_minutes ? `${exam.time_limit_minutes} phút` : 'Không giới hạn thời gian'}</span>
+              <span className="badge badge-gray">Thang {exam.max_score} điểm</span>
+              {exam.has_pdf && <span className="badge badge-gray"><FileText size={11} style={{ marginRight: 4 }} />Có đề PDF</span>}
+            </div>
+            {exam.description && <p style={{ color: '#666', lineHeight: 1.6, margin: '12px 0 0', fontSize: '0.9rem' }}>{exam.description}</p>}
+          </>
+        )}
 
         {step === 'result' ? (
-          <ResultCard result={result} fields={fields} onRetake={retake} attempt={attempt} />
-        ) : (
+          <ResultCard result={result} fields={fields} onRetake={notFound ? undefined : retake} attempt={attempt} />
+        ) : exam && (
           <div className="card" style={{ marginTop: '1.25rem' }}>
             <h2 className="section-title" style={{ margin: '0 0 10px' }}>Thông tin học sinh</h2>
             {isStudent ? <StudentNotice name={user!.full_name} />
-              : info && <InfoSummary fields={fields} values={info} onEdit={() => navigate(`/thi-thu?lam=${id}`)} />}
+              : info && <InfoSummary fields={fields} values={info} onEdit={openEditInfo} />}
             <button className="btn btn-primary" style={{ width: '100%', justifyContent: 'center', marginTop: 16 }} onClick={start}>
               Bắt đầu làm bài <ChevronRight size={16} />
             </button>
@@ -586,36 +634,48 @@ export default function MockExamTake() {
         )}
       </section>
 
-      <SubmitHomeworkView
-        open={step === 'exam'}
-        onClose={leaveExam}
-        title={exam.title}
-        pdfUrl={exam.has_pdf ? `/api/public/mock-exams/${exam.id}/pdf` : null}
-        submitObjective={objective}
-        submitEssay={essay}
-        cfg={cfg}
-        studentAnswers={answers}
-        onAnswersChange={setAnswers}
-        examType={isHsa ? 'hsa' : 'thpt'}
-        hsaCfg={hsaCfg}
-        hsaAnswers={hsaAnswers}
-        onHsaAnswersChange={setHsaAnswers}
-        submitFiles={files}
-        onAddFiles={addFiles}
-        onRemoveFile={(i) => setFiles((prev) => prev.filter((_, j) => j !== i))}
-        loading={submitting}
-        canDoSubmit={isHsa || objective || files.length > 0}
-        onSubmit={submit}
-        examDeadline={isHsa ? deadline : null}
-        dueDate={!isHsa && deadline ? new Date(deadline).toISOString() : null}
-        essayPages={essayOnly}
-      />
+      <Modal open={editOpen} onClose={() => setEditOpen(false)} size="lg" title="Sửa thông tin học sinh"
+        footer={<>
+          <button className="btn btn-ghost" style={{ whiteSpace: 'nowrap', flexShrink: 0 }} onClick={() => setEditOpen(false)}>Hủy</button>
+          <button className="btn btn-primary" style={{ whiteSpace: 'nowrap', flexShrink: 0 }} onClick={saveEditInfo} disabled={!fields}>Lưu thông tin</button>
+        </>}>
+        {fields ? (
+          <InfoForm fields={fields} values={editInfo} onChange={setEditInfo} touched={editTouched} onTouch={(k) => setEditTouched((t) => ({ ...t, [k]: true }))} />
+        ) : <div style={{ color: '#999' }}>Đang tải…</div>}
+      </Modal>
+
+      {exam && (
+        <SubmitHomeworkView
+          open={step === 'exam'}
+          onClose={leaveExam}
+          title={exam.title}
+          pdfUrl={exam.has_pdf ? `/api/public/mock-exams/${exam.id}/pdf` : null}
+          submitObjective={objective}
+          submitEssay={essay}
+          cfg={cfg}
+          studentAnswers={answers}
+          onAnswersChange={setAnswers}
+          examType={isHsa ? 'hsa' : 'thpt'}
+          hsaCfg={hsaCfg}
+          hsaAnswers={hsaAnswers}
+          onHsaAnswersChange={setHsaAnswers}
+          submitFiles={files}
+          onAddFiles={addFiles}
+          onRemoveFile={(i) => setFiles((prev) => prev.filter((_, j) => j !== i))}
+          loading={submitting}
+          canDoSubmit={isHsa || objective || files.length > 0}
+          onSubmit={submit}
+          examDeadline={isHsa ? deadline : null}
+          dueDate={!isHsa && deadline ? new Date(deadline).toISOString() : null}
+          essayPages={essayOnly}
+        />
+      )}
     </PublicLayout>
   );
 }
 
 // Kết quả: "vui lòng chờ" khi đang chấm → điểm + thông tin học sinh + chi tiết từng câu
-function ResultCard({ result, fields, onRetake, attempt }: { result: any; fields: InfoField[] | null; onRetake: () => void; attempt: { id: number; token: string } | null }) {
+function ResultCard({ result, fields, onRetake, attempt }: { result: any; fields: InfoField[] | null; onRetake?: () => void; attempt: { id: number; token: string } | null }) {
   const listPath = useAuth().user?.role === 'student' ? '/student/mock-exams' : '/thi-thu';
   const grading = !result || result.grading_status === 'pending' || result.grading_status === 'grading';
   if (grading) return (
@@ -633,7 +693,7 @@ function ResultCard({ result, fields, onRetake, attempt }: { result: any; fields
       <div style={{ color: '#888', fontSize: '0.88rem', marginTop: 4 }}>Trung tâm sẽ chấm và liên hệ phụ huynh để báo kết quả.</div>
       <div style={{ marginTop: 14, textAlign: 'left' }}><InfoSummary fields={fields} values={result} /></div>
       <div style={{ textAlign: 'left' }}><ReviewSection review={result.review} attempt={attempt} /></div>
-      <button className="btn btn-ghost btn-sm" style={{ marginTop: 14 }} onClick={onRetake}><RotateCcw size={14} /> Làm lại đề</button>
+      {onRetake && <button className="btn btn-ghost btn-sm" style={{ marginTop: 14 }} onClick={onRetake}><RotateCcw size={14} /> Làm lại đề</button>}
     </div>
   );
   const ratio = result.max_score > 0 ? result.score / result.max_score : 0;
@@ -658,7 +718,7 @@ function ResultCard({ result, fields, onRetake, attempt }: { result: any; fields
       <ReviewSection review={result.review} attempt={attempt} />
       <GradingDetails details={result.grading_details} />
       <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 16 }}>
-        <button className="btn btn-ghost btn-sm" onClick={onRetake}><RotateCcw size={14} /> Làm lại đề</button>
+        {onRetake && <button className="btn btn-ghost btn-sm" onClick={onRetake}><RotateCcw size={14} /> Làm lại đề</button>}
         <Link to={listPath} className="btn btn-outline btn-sm">Thử đề khác</Link>
         {listPath === '/thi-thu' && <a href="/#contact" className="btn btn-primary btn-sm">Đăng ký học thử</a>}
       </div>

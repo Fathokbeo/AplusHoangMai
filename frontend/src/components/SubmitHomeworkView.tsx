@@ -150,13 +150,13 @@ export default function SubmitHomeworkView({
         background: 'rgba(32,32,40,0.72)', backdropFilter: 'blur(8px)', WebkitBackdropFilter: 'blur(8px)',
         borderRadius: 99, boxShadow: '0 4px 16px rgba(0,0,0,0.35)', border: '1px solid rgba(255,255,255,0.08)', padding: 3,
       }}>
-        <button type="button" className="zoom-pill-btn" onClick={() => setZoom((z) => Math.max(ZOOM_MIN, round2(z - ZOOM_STEP)))} title="Thu nhỏ" disabled={zoom <= ZOOM_MIN}>
+        <button type="button" className="zoom-pill-btn" onClick={() => setZoom((z) => Math.max(ZOOM_MIN, round2(z - ZOOM_STEP)))} title="Thu nhỏ" aria-label="Thu nhỏ" disabled={zoom <= ZOOM_MIN}>
           <Minus size={15} />
         </button>
         <span style={{ fontSize: '0.76rem', fontWeight: 700, color: '#fff', minWidth: 40, textAlign: 'center', letterSpacing: 0.2 }}>
           {Math.round(zoom * 100)}%
         </span>
-        <button type="button" className="zoom-pill-btn" onClick={() => setZoom((z) => Math.min(ZOOM_MAX, round2(z + ZOOM_STEP)))} title="Phóng to" disabled={zoom >= ZOOM_MAX}>
+        <button type="button" className="zoom-pill-btn" onClick={() => setZoom((z) => Math.min(ZOOM_MAX, round2(z + ZOOM_STEP)))} title="Phóng to" aria-label="Phóng to" disabled={zoom >= ZOOM_MAX}>
           <Plus size={15} />
         </button>
       </div>
@@ -227,7 +227,7 @@ export default function SubmitHomeworkView({
                     <div style={{ fontSize: '0.83rem', fontWeight: 600, color: '#2E7D32', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{f.name}</div>
                     <div style={{ fontSize: '0.72rem', color: '#888' }}>{(f.size / 1024 / 1024).toFixed(1)} MB</div>
                   </div>
-                  <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} onClick={() => onRemoveFile(i)} title="Xóa">
+                  <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} onClick={() => onRemoveFile(i)} title="Xóa" aria-label="Xóa file">
                     <X size={14} />
                   </button>
                 </div>
@@ -244,29 +244,53 @@ export default function SubmitHomeworkView({
 
   return (
     <div ref={rootRef} style={{ position: 'fixed', inset: 0, background: 'white', zIndex: 1000, display: 'flex', flexDirection: 'column' }} className="fade-in hd-submit">
-      <div className="hd-submit-bar" style={{ display: 'flex', alignItems: 'center', gap: 10, padding: isMobile ? '0.7rem 0.85rem' : '0.85rem 1.5rem', borderBottom: '1px solid #EEE', flexShrink: 0 }}>
-        <button className="btn btn-ghost btn-sm btn-icon" onClick={onClose} title="Đóng"><X size={18} /></button>
-        <span style={{ fontWeight: 700, fontSize: isMobile ? '0.92rem' : '1.05rem', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
-        {isMobile && pdfUrl && (
-          <button className="btn btn-ghost btn-sm" onClick={() => setShowDe((v) => !v)}>
-            <FileText size={13} /> {showDe ? 'Ẩn đề' : 'Xem đề'}
-          </button>
+      <div className="hd-submit-bar" style={{
+        display: 'flex', flexDirection: isMobile ? 'column' : 'row', alignItems: isMobile ? 'stretch' : 'center',
+        gap: isMobile ? 4 : 10, padding: isMobile ? '0.55rem 0.75rem' : '0.85rem 1.5rem', borderBottom: '1px solid #EEE', flexShrink: 0,
+      }}>
+        {isMobile ? (
+          <>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+              <button className="btn btn-ghost btn-sm btn-icon" style={{ flexShrink: 0 }} onClick={onClose} title="Đóng" aria-label="Đóng"><X size={18} /></button>
+              <span style={{ fontWeight: 700, fontSize: '0.9rem', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
+              {pdfUrl && (
+                <button className="btn btn-ghost btn-sm" style={{ flexShrink: 0, whiteSpace: 'nowrap', padding: '0.35rem 0.55rem' }} onClick={() => setShowDe((v) => !v)}>
+                  <FileText size={13} /> {showDe ? 'Ẩn đề' : 'Xem đề'}
+                </button>
+              )}
+              <button className="btn btn-primary btn-sm" style={{ flexShrink: 0, whiteSpace: 'nowrap' }} onClick={handleSubmitClick} disabled={loading || !canDoSubmit}>
+                {loading ? 'Đang nộp...' : `Nộp bài${submitFiles.length > 0 ? ` (${submitFiles.length})` : ''}`}
+              </button>
+            </div>
+            {deadlineRemainMs !== null && (
+              <div style={{ fontSize: '0.72rem', color: isDeadlineLow ? '#C62828' : '#888', paddingLeft: 36 }}>
+                {deadlineRemainMs > 0 ? `Thời gian còn lại: ${formatDeadlineRemaining(deadlineRemainMs)}` : 'Đã hết hạn nộp'}
+              </div>
+            )}
+          </>
+        ) : (
+          <>
+            <button className="btn btn-ghost btn-sm btn-icon" onClick={onClose} title="Đóng" aria-label="Đóng"><X size={18} /></button>
+            <span style={{ fontWeight: 700, fontSize: '1.05rem', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>{title}</span>
+            {document.fullscreenEnabled && (
+              <button className="btn btn-ghost btn-sm btn-icon" onClick={toggleFullscreen}
+                title={isFullscreen ? 'Thoát toàn màn hình' : 'Phóng to toàn màn hình'}
+                aria-label={isFullscreen ? 'Thoát toàn màn hình' : 'Phóng to toàn màn hình'}>
+                {isFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
+              </button>
+            )}
+            <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3 }}>
+              {deadlineRemainMs !== null && (
+                <span style={{ fontSize: '0.72rem', fontWeight: 400, color: isDeadlineLow ? '#C62828' : '#888' }}>
+                  {deadlineRemainMs > 0 ? `Thời gian còn lại: ${formatDeadlineRemaining(deadlineRemainMs)}` : 'Đã hết hạn nộp'}
+                </span>
+              )}
+              <button className="btn btn-primary btn-sm" onClick={handleSubmitClick} disabled={loading || !canDoSubmit}>
+                {loading ? 'Đang nộp...' : `Nộp bài${submitFiles.length > 0 ? ` (${submitFiles.length} file)` : ''}`}
+              </button>
+            </div>
+          </>
         )}
-        {document.fullscreenEnabled && (
-          <button className="btn btn-ghost btn-sm btn-icon" onClick={toggleFullscreen} title={isFullscreen ? 'Thoát toàn màn hình' : 'Phóng to toàn màn hình'}>
-            {isFullscreen ? <Minimize2 size={16} /> : <Maximize2 size={16} />}
-          </button>
-        )}
-        <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 3 }}>
-          {deadlineRemainMs !== null && (
-            <span style={{ fontSize: '0.72rem', fontWeight: 400, color: isDeadlineLow ? '#C62828' : '#888' }}>
-              {deadlineRemainMs > 0 ? `Thời gian còn lại: ${formatDeadlineRemaining(deadlineRemainMs)}` : 'Đã hết hạn nộp'}
-            </span>
-          )}
-          <button className="btn btn-primary btn-sm" onClick={handleSubmitClick} disabled={loading || !canDoSubmit}>
-            {loading ? 'Đang nộp...' : `Nộp bài${submitFiles.length > 0 ? ` (${submitFiles.length} file)` : ''}`}
-          </button>
-        </div>
       </div>
 
       {isMobile ? (

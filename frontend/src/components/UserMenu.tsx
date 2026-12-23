@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
 import { ChevronDown, Home, LayoutDashboard, LogOut } from 'lucide-react';
 import { useAuth } from '../contexts/AuthContext';
+import { givenName } from './overviewUi';
 
 // Nút tài khoản (ảnh đại diện + tên) — bấm vào hiện thông tin tài khoản và các lựa chọn:
 //   • trong hệ thống (place="app"): Về trang chủ · Đăng xuất
@@ -18,7 +19,7 @@ export function Avatar({ name, role, size = 26 }: { name?: string; role?: keyof 
       width: size, height: size, borderRadius: '50%', flexShrink: 0, background: role ? ROLE_COLOR[role] : '#888',
       display: 'inline-flex', alignItems: 'center', justifyContent: 'center', color: 'white', fontWeight: 700, fontSize: size * 0.42,
     }}>
-      {name?.trim()?.[0]?.toUpperCase() || 'U'}
+      {givenName(name)[0]?.toUpperCase() || 'U'}
     </span>
   );
 }

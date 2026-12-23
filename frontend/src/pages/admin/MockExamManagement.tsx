@@ -50,16 +50,39 @@ function AttemptsTab({ exams }: { exams: any[] }) {
   const [detail, setDetail] = useState<any>(null);
   const [regrading, setRegrading] = useState<number | null>(null);
 
-  const load = () => api.get('/admin/mock-exams/attempts/list', { params: examId ? { exam_id: examId } : {} })
-    .then((r) => setRows(r.data)).catch(() => setRows([]));
-  useEffect(() => { load(); }, [examId]); // eslint-disable-line react-hooks/exhaustive-deps
+  const load = async () => {
+    try {
+      const r = await api.get('/admin/mock-exams/attempts/list', { params: examId ? { exam_id: examId } : {} });
+      setRows(r.data);
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không thể tải danh sách bài làm');
+      setRows([]);
+    }
+  };
+  useEffect(() => {
+    let cancelled = false;
+    api.get('/admin/mock-exams/attempts/list', { params: examId ? { exam_id: examId } : {} })
+      .then((r) => { if (!cancelled) setRows(r.data); })
+      .catch((err: any) => {
+        if (!cancelled) {
+          toast.error(err.response?.data?.message || 'Không thể tải danh sách bài làm');
+          setRows([]);
+        }
+      });
+    return () => { cancelled = true; };
+  }, [examId]);
 
   // Còn bài đang chấm → tự làm mới để cập nhật điểm
   useEffect(() => {
     if (!rows?.some((a) => a.grading_status === 'pending' || a.grading_status === 'grading')) return;
-    const t = setInterval(load, 8000);
-    return () => clearInterval(t);
-  }, [rows]); // eslint-disable-line react-hooks/exhaustive-deps
+    let cancelled = false;
+    const t = setInterval(() => {
+      api.get('/admin/mock-exams/attempts/list', { params: examId ? { exam_id: examId } : {} })
+        .then((r) => { if (!cancelled) setRows(r.data); })
+        .catch(() => {});
+    }, 8000);
+    return () => { cancelled = true; clearInterval(t); };
+  }, [rows, examId]);
 
   const visible = useMemo(() => (rows || []).filter((a) => !q.trim()
     || matchesNameSearch(a.full_name || '', q) || String(a.parent_phone || '').includes(q.replace(/\s/g, ''))
@@ -73,8 +96,12 @@ function AttemptsTab({ exams }: { exams: any[] }) {
   };
   const remove = async (a: any) => {
     if (!confirm(`Xóa bài làm của "${a.full_name}"? Không thể khôi phục.`)) return;
-    await api.delete(`/admin/mock-exams/attempts/${a.id}`);
-    toast.success('Đã xóa'); load();
+    try {
+      await api.delete(`/admin/mock-exams/attempts/${a.id}`);
+      toast.success('Đã xóa'); load();
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không thể xóa bài làm');
+    }
   };
   // "Lớp 9A · khối 9 · THCS X" — bỏ phần trống (bài nộp bằng tài khoản HS không có trường/ĐTB/SĐT)
   const classLine = (a: any, sep: string) => [a.class_name ? `Lớp ${a.class_name}` : '', a.grade ? `khối ${a.grade}` : '', a.school].filter(Boolean).join(sep);
@@ -135,7 +162,7 @@ function AttemptsTab({ exams }: { exams: any[] }) {
                   <button className="btn btn-ghost btn-sm" onClick={() => setDetail(a)}><Eye size={13} /> Chi tiết</button>
                   {a.files.length > 0 && <button className="btn btn-ghost btn-sm" onClick={() => setViewFiles(fileUrls(a))}><FileText size={13} /> Bài làm ({a.files.length})</button>}
                   <button className="btn btn-ghost btn-sm" onClick={() => regrade(a)} disabled={regrading === a.id}><RefreshCw size={13} /> Chấm lại</button>
-                  <button className="btn btn-ghost btn-sm" style={{ color: '#C62828' }} onClick={() => remove(a)}><Trash2 size={13} /></button>
+                  <button className="btn btn-ghost btn-sm" style={{ color: '#C62828' }} title="Xóa bài làm" aria-label="Xóa bài làm" onClick={() => remove(a)}><Trash2 size={13} /></button>
                 </div>
               </div>
             ))}
@@ -162,10 +189,10 @@ function AttemptsTab({ exams }: { exams: any[] }) {
                     <td style={{ whiteSpace: 'nowrap' }}><StatusCell a={a} /></td>
                     <td style={{ whiteSpace: 'nowrap', color: '#888', fontSize: '0.8rem' }}>{fmtTime(a.submitted_at)}</td>
                     <td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}>
-                      <button className="btn btn-ghost btn-sm btn-icon" title="Chi tiết" onClick={() => setDetail(a)}><Eye size={15} /></button>
-                      {a.files.length > 0 && <button className="btn btn-ghost btn-sm btn-icon" title="Xem bài làm" onClick={() => setViewFiles(fileUrls(a))}><FileText size={15} /></button>}
-                      <button className="btn btn-ghost btn-sm btn-icon" title="Chấm lại" onClick={() => regrade(a)} disabled={regrading === a.id}><RefreshCw size={15} /></button>
-                      <button className="btn btn-ghost btn-sm btn-icon" title="Xóa" style={{ color: '#C62828' }} onClick={() => remove(a)}><Trash2 size={15} /></button>
+                      <button className="btn btn-ghost btn-sm btn-icon" title="Chi tiết bài làm" aria-label="Chi tiết bài làm" onClick={() => setDetail(a)}><Eye size={15} /></button>
+                      {a.files.length > 0 && <button className="btn btn-ghost btn-sm btn-icon" title="Xem bài làm" aria-label="Xem bài làm" onClick={() => setViewFiles(fileUrls(a))}><FileText size={15} /></button>}
+                      <button className="btn btn-ghost btn-sm btn-icon" title="Chấm lại bài làm" aria-label="Chấm lại bài làm" onClick={() => regrade(a)} disabled={regrading === a.id}><RefreshCw size={15} /></button>
+                      <button className="btn btn-ghost btn-sm btn-icon" title="Xóa bài làm" aria-label="Xóa bài làm" style={{ color: '#C62828' }} onClick={() => remove(a)}><Trash2 size={15} /></button>
                     </td>
                   </tr>
                 ))}
@@ -230,7 +257,9 @@ function ExamsTab({ exams, reload }: { exams: any[]; reload: () => void }) {
   const [yearFilter, setYearFilter] = useState<string>('all');
   // Đề mục trong từng lớp (Giữa kì I, Cuối kì I…)
   const [sections, setSections] = useState<any[]>([]);
-  const loadSections = () => api.get('/admin/mock-exams/sections').then((r) => setSections(r.data)).catch(() => {});
+  const loadSections = () => api.get('/admin/mock-exams/sections')
+    .then((r) => setSections(r.data))
+    .catch((err: any) => toast.error(err.response?.data?.message || 'Không thể tải danh sách đề mục'));
   useEffect(() => { loadSections(); }, []);
   const sectionsOf = (grade: string | number) => sections.filter((x) => Number(x.grade) === Number(grade));
   const pdfRef = useRef<HTMLInputElement>(null);
@@ -279,18 +308,30 @@ function ExamsTab({ exams, reload }: { exams: any[]; reload: () => void }) {
   };
 
   const toggleActive = async (e: any) => {
-    const body = new FormData(); body.append('active', e.active ? '0' : '1');
-    await api.put(`/admin/mock-exams/${e.id}`, body); reload();
+    try {
+      const body = new FormData(); body.append('active', e.active ? '0' : '1');
+      await api.put(`/admin/mock-exams/${e.id}`, body); reload();
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không thể cập nhật trạng thái đề thi');
+    }
   };
   const remove = async (e: any) => {
     if (!confirm(`Xóa đề "${e.title}"?\n\nToàn bộ ${e.attempt_count || 0} bài làm của đề này cũng bị xóa. Không thể khôi phục.`)) return;
-    await api.delete(`/admin/mock-exams/${e.id}`); toast.success('Đã xóa đề thi'); reload();
+    try {
+      await api.delete(`/admin/mock-exams/${e.id}`); toast.success('Đã xóa đề thi'); reload();
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không thể xóa đề thi');
+    }
   };
   const removeFile = async (kind: 'pdf' | 'answer') => {
     if (!editing || !confirm(kind === 'pdf' ? 'Xóa file đề?' : 'Xóa file đáp án?')) return;
-    await api.delete(`/admin/mock-exams/${editing.id}/files/${kind}`);
-    setEditing({ ...editing, ...(kind === 'pdf' ? { pdf_file: null, pdf_name: null } : { answer_file: null, answer_name: null }) });
-    reload();
+    try {
+      await api.delete(`/admin/mock-exams/${editing.id}/files/${kind}`);
+      setEditing({ ...editing, ...(kind === 'pdf' ? { pdf_file: null, pdf_name: null } : { answer_file: null, answer_name: null }) });
+      reload();
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không thể xóa file');
+    }
   };
 
   const addSection = async (grade: string) => {
@@ -302,21 +343,27 @@ function ExamsTab({ exams, reload }: { exams: any[]; reload: () => void }) {
   const renameSection = async (sec: any) => {
     const name = prompt('Đổi tên đề mục:', sec.name);
     if (!name || !name.trim() || name.trim() === sec.name) return;
-    await api.put(`/admin/mock-exams/sections/${sec.id}`, { name: name.trim() }); loadSections();
+    try { await api.put(`/admin/mock-exams/sections/${sec.id}`, { name: name.trim() }); loadSections(); }
+    catch (err: any) { toast.error(err.response?.data?.message || 'Không thể đổi tên đề mục'); }
   };
   const removeSection = async (sec: any, count: number) => {
     if (!confirm(`Xoá đề mục "${sec.name}"?${count ? `\n\n${count} đề trong mục này KHÔNG bị xoá — chỉ chuyển về "Chưa phân mục".` : ''}`)) return;
-    await api.delete(`/admin/mock-exams/sections/${sec.id}`); loadSections(); reload();
+    try { await api.delete(`/admin/mock-exams/sections/${sec.id}`); loadSections(); reload(); }
+    catch (err: any) { toast.error(err.response?.data?.message || 'Không thể xóa đề mục'); }
   };
   // Đổi chỗ 2 đề mục liền nhau (↑ / ↓)
   const moveSection = async (list: any[], i: number, d: number) => {
     const a = list[i]; const b = list[i + d];
     if (!a || !b) return;
-    await Promise.all([
-      api.put(`/admin/mock-exams/sections/${a.id}`, { display_order: i + d + 1 }),
-      api.put(`/admin/mock-exams/sections/${b.id}`, { display_order: i + 1 }),
-    ]);
-    loadSections();
+    try {
+      await Promise.all([
+        api.put(`/admin/mock-exams/sections/${a.id}`, { display_order: i + d + 1 }),
+        api.put(`/admin/mock-exams/sections/${b.id}`, { display_order: i + 1 }),
+      ]);
+      loadSections();
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không thể đổi thứ tự đề mục');
+    }
   };
 
   const partSummary = (e: any) => {
@@ -344,7 +391,7 @@ function ExamsTab({ exams, reload }: { exams: any[]; reload: () => void }) {
   const examCard = (e: any) => (
     <div key={e.id} className="card" style={{ padding: '1rem 1.1rem', opacity: e.active ? 1 : 0.6, display: 'flex', flexDirection: 'column', gap: 6 }}>
       <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flexWrap: 'wrap' }}>
-        <div style={{ flex: 1, minWidth: 0, fontWeight: 800, fontSize: '1rem', color: '#1A1A2E' }}>{e.title}</div>
+        <div style={{ flex: '1 1 180px', minWidth: 0, fontWeight: 800, fontSize: '1rem', color: '#1A1A2E' }}>{e.title}</div>
         {e.school_year && <span className="badge badge-gray">{e.school_year}</span>}
         <span className="badge badge-blue">{catLabel(catOf(e))}</span>
         {!isGradeView && e.section_id && sectionName(e.section_id) && <span className="badge badge-purple">{sectionName(e.section_id)}</span>}
@@ -359,9 +406,9 @@ function ExamsTab({ exams, reload }: { exams: any[]; reload: () => void }) {
       <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
         <a className="btn btn-ghost btn-sm" href={`/thi-thu/${e.id}`} target="_blank" rel="noreferrer"><Eye size={13} /> Xem trang thi</a>
         <span style={{ flex: 1 }} />
-        <button className="btn btn-ghost btn-sm btn-icon" title={e.active ? 'Ẩn khỏi trang chủ' : 'Hiện trên trang chủ'} onClick={() => toggleActive(e)}>{e.active ? <EyeOff size={14} /> : <Eye size={14} />}</button>
-        <button className="btn btn-ghost btn-sm btn-icon" title="Sửa" onClick={() => openEdit(e)}><Edit size={14} /></button>
-        <button className="btn btn-ghost btn-sm btn-icon" title="Xóa" style={{ color: '#C62828' }} onClick={() => remove(e)}><Trash2 size={14} /></button>
+        <button className="btn btn-ghost btn-sm btn-icon" title={e.active ? 'Ẩn khỏi trang chủ' : 'Hiện trên trang chủ'} aria-label={e.active ? 'Ẩn khỏi trang chủ' : 'Hiện trên trang chủ'} onClick={() => toggleActive(e)}>{e.active ? <EyeOff size={14} /> : <Eye size={14} />}</button>
+        <button className="btn btn-ghost btn-sm btn-icon" title="Sửa đề thi" aria-label="Sửa đề thi" onClick={() => openEdit(e)}><Edit size={14} /></button>
+        <button className="btn btn-ghost btn-sm btn-icon" title="Xóa đề thi" aria-label="Xóa đề thi" style={{ color: '#C62828' }} onClick={() => remove(e)}><Trash2 size={14} /></button>
       </div>
     </div>
   );
@@ -388,10 +435,10 @@ function ExamsTab({ exams, reload }: { exams: any[]; reload: () => void }) {
               {groupTitle(sec.name, inSec.length, (
                 <span style={{ display: 'inline-flex', gap: 2, marginLeft: 'auto' }}>
                   <button className="btn btn-ghost btn-sm" onClick={() => openCreate({ section_id: sec.id })}><Plus size={13} /> Thêm đề</button>
-                  <button className="btn btn-ghost btn-sm btn-icon" title="Lên" disabled={i === 0} onClick={() => moveSection(secs, i, -1)}>↑</button>
-                  <button className="btn btn-ghost btn-sm btn-icon" title="Xuống" disabled={i === secs.length - 1} onClick={() => moveSection(secs, i, 1)}>↓</button>
-                  <button className="btn btn-ghost btn-sm btn-icon" title="Đổi tên" onClick={() => renameSection(sec)}><Edit size={13} /></button>
-                  <button className="btn btn-ghost btn-sm btn-icon" title="Xoá đề mục" style={{ color: '#C62828' }} onClick={() => removeSection(sec, inSec.length)}><Trash2 size={13} /></button>
+                  <button className="btn btn-ghost btn-sm btn-icon" title="Đưa đề mục lên" aria-label="Đưa đề mục lên" disabled={i === 0} onClick={() => moveSection(secs, i, -1)}>↑</button>
+                  <button className="btn btn-ghost btn-sm btn-icon" title="Đưa đề mục xuống" aria-label="Đưa đề mục xuống" disabled={i === secs.length - 1} onClick={() => moveSection(secs, i, 1)}>↓</button>
+                  <button className="btn btn-ghost btn-sm btn-icon" title="Đổi tên đề mục" aria-label="Đổi tên đề mục" onClick={() => renameSection(sec)}><Edit size={13} /></button>
+                  <button className="btn btn-ghost btn-sm btn-icon" title="Xóa đề mục" aria-label="Xóa đề mục" style={{ color: '#C62828' }} onClick={() => removeSection(sec, inSec.length)}><Trash2 size={13} /></button>
                 </span>
               ))}
               {inSec.length ? grid(inSec) : <div style={{ fontSize: '0.82rem', color: '#aaa', padding: '0.4rem 0 0.6rem' }}>Chưa có đề nào trong mục này.</div>}
@@ -568,7 +615,7 @@ function ExamsTab({ exams, reload }: { exams: any[]; reload: () => void }) {
                   <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.8rem', marginTop: 6, color: '#555' }}>
                     <FileText size={13} color="#C62828" />
                     <a href={`/uploads/mock/${saved}`} target="_blank" rel="noreferrer" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#1565C0' }}>{savedName || 'Đã có file'}</a>
-                    <button type="button" className="btn btn-ghost btn-sm btn-icon" title="Xóa file" onClick={() => removeFile(kind)}><X size={13} /></button>
+                    <button type="button" className="btn btn-ghost btn-sm btn-icon" title="Xóa file" aria-label="Xóa file" onClick={() => removeFile(kind)}><X size={13} /></button>
                   </div>
                 )}
               </div>
@@ -587,7 +634,9 @@ function ExamsTab({ exams, reload }: { exams: any[]; reload: () => void }) {
 export default function MockExamManagement() {
   const [tab, setTab] = useState<Tab>('attempts');
   const [exams, setExams] = useState<any[]>([]);
-  const loadExams = () => api.get('/admin/mock-exams').then((r) => setExams(r.data)).catch(() => {});
+  const loadExams = () => api.get('/admin/mock-exams')
+    .then((r) => setExams(r.data))
+    .catch((err: any) => toast.error(err.response?.data?.message || 'Không thể tải danh sách đề thi'));
   useEffect(() => { loadExams(); }, []);
   const totalAttempts = exams.reduce((s, e) => s + (e.attempt_count || 0), 0);
 
@@ -600,7 +649,7 @@ export default function MockExamManagement() {
       <p style={{ color: '#888', margin: '-0.5rem 0 1.25rem', fontSize: '0.9rem' }}>
         Khách vãng lai (không cần đăng nhập) chọn khối ở mục “Thi thử” để xem đề, điền thông tin học sinh khi bắt đầu làm; học sinh đã đăng nhập làm luôn không cần điền (nhãn “Tài khoản HS”). Kết quả gửi về đây.
       </p>
-      <div style={{ display: 'inline-flex', gap: 4, background: '#F0F0F0', borderRadius: 10, padding: 4, marginBottom: 16 }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, background: '#F0F0F0', borderRadius: 10, padding: 4, marginBottom: 16, width: 'fit-content', maxWidth: '100%' }}>
         {([['attempts', `Bài làm (${totalAttempts})`], ['exams', `Đề thi (${exams.length})`], ['info', 'Thông tin cần điền']] as const).map(([k, l]) => (
           <button key={k} className="btn btn-sm" onClick={() => setTab(k)} style={{
             background: tab === k ? 'white' : 'transparent', color: tab === k ? '#C62828' : '#777', border: 'none',
@@ -626,8 +675,20 @@ const FIELD_TYPES: { v: string; l: string }[] = [
 ];
 function InfoFieldsTab() {
   const [fields, setFields] = useState<any[] | null>(null);
+  const [loadError, setLoadError] = useState('');
   const [saving, setSaving] = useState(false);
-  useEffect(() => { api.get('/admin/mock-exams/info-fields').then((r) => setFields(r.data)).catch(() => toast.error('Không tải được cấu hình')); }, []);
+  const loadFields = () => {
+    setLoadError('');
+    setFields(null);
+    api.get('/admin/mock-exams/info-fields')
+      .then((r) => setFields(r.data))
+      .catch((err: any) => {
+        const msg = err.response?.data?.message || 'Không tải được cấu hình';
+        setLoadError(msg);
+        toast.error(msg);
+      });
+  };
+  useEffect(() => { loadFields(); }, []);
   const set = (i: number, patch: any) => setFields((fs) => (fs || []).map((f, j) => (j === i ? { ...f, ...patch } : f)));
   const move = (i: number, d: number) => setFields((fs) => {
     const a = [...(fs || [])]; const j = i + d;
@@ -639,6 +700,14 @@ function InfoFieldsTab() {
     try { const { data } = await api.put('/admin/mock-exams/info-fields', { fields }); setFields(data.fields); toast.success(data.message); }
     catch (e: any) { toast.error(e?.response?.data?.message || 'Không lưu được'); } finally { setSaving(false); }
   };
+  if (loadError) {
+    return (
+      <div className="card" style={{ maxWidth: 860, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' }}>
+        <span style={{ color: '#C62828', fontSize: '0.9rem' }}>{loadError}</span>
+        <button className="btn btn-outline btn-sm" onClick={loadFields}><RefreshCw size={14} /> Thử lại</button>
+      </div>
+    );
+  }
   if (!fields) return <div style={{ color: '#999' }}>Đang tải…</div>;
   return (
     <div className="card" style={{ maxWidth: 860 }}>
@@ -665,12 +734,12 @@ function InfoFieldsTab() {
             </label>
             {!f.locked && (
               <span style={{ display: 'inline-flex', gap: 2 }}>
-                <button className="btn btn-ghost btn-sm btn-icon" title="Lên" onClick={() => move(i, -1)} disabled={i <= 2}>↑</button>
-                <button className="btn btn-ghost btn-sm btn-icon" title="Xuống" onClick={() => move(i, 1)} disabled={i >= fields.length - 1}>↓</button>
+                <button className="btn btn-ghost btn-sm btn-icon" title="Đưa ô lên" aria-label="Đưa ô lên" onClick={() => move(i, -1)} disabled={i <= 2}>↑</button>
+                <button className="btn btn-ghost btn-sm btn-icon" title="Đưa ô xuống" aria-label="Đưa ô xuống" onClick={() => move(i, 1)} disabled={i >= fields.length - 1}>↓</button>
               </span>
             )}
             {!f.builtin && (
-              <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} title="Xoá ô này" onClick={() => setFields(fields.filter((_, j) => j !== i))}><Trash2 size={14} /></button>
+              <button className="btn btn-ghost btn-sm btn-icon" style={{ color: '#C62828' }} title="Xóa ô này" aria-label="Xóa ô này" onClick={() => setFields(fields.filter((_, j) => j !== i))}><Trash2 size={14} /></button>
             )}
           </div>
         ))}

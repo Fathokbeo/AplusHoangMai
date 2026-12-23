@@ -1,6 +1,8 @@
-import { useState, type ReactNode } from 'react';
+import { lazy, Suspense, useState, type ReactNode } from 'react';
 import { ChevronLeft, ChevronRight, Download, FileText } from 'lucide-react';
+import useIsMobile from '../lib/useIsMobile';
 
+const PdfCanvasViewer = lazy(() => import('./PdfCanvasViewer'));
 const isPdf = (url: string) => url.split('?')[0].toLowerCase().endsWith('.pdf');
 
 // Xem 1 hoặc nhiều tài liệu (ảnh / PDF). Có điều hướng + dải thumbnail khi nhiều file.
@@ -10,8 +12,9 @@ export default function FileViewer({ files, onClose, title, aside, headerExtra }
   files: string[]; onClose: () => void; title?: string; aside?: ReactNode; headerExtra?: ReactNode;
 }) {
   const [idx, setIdx] = useState(0);
+  const isMobile = useIsMobile(899);
   if (!files || files.length === 0) return null;
-  const wide = typeof window !== 'undefined' && window.innerWidth >= 900;
+  const wide = !isMobile;
 
   const i = Math.min(idx, files.length - 1);
   const url = files[i];
@@ -34,13 +37,19 @@ export default function FileViewer({ files, onClose, title, aside, headerExtra }
         <div style={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: wide ? 'row' : 'column' }}>
         <div style={{ flex: 1, minHeight: wide ? 0 : '55%', position: 'relative', overflow: 'auto', background: '#2A2A35', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
           {isPdf(url)
-            ? <iframe src={url} style={{ width: '100%', height: '100%', border: 'none', background: 'white' }} title="PDF" />
+            ? isMobile ? (
+              <div style={{ width: '100%', height: '100%' }}>
+                <Suspense fallback={<div style={{ color: '#fff', textAlign: 'center', padding: '2rem' }}>Đang tải PDF...</div>}>
+                  <PdfCanvasViewer url={url} zoom={1} />
+                </Suspense>
+              </div>
+            ) : <iframe src={url} style={{ width: '100%', height: '100%', border: 'none', background: 'white' }} title="PDF" />
             : <img src={url} alt={`Trang ${i + 1}`} style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }} />}
 
           {multi && (
             <>
-              <button onClick={() => go(-1)} aria-label="Trước" style={navBtnStyle('left')}><ChevronLeft size={22} /></button>
-              <button onClick={() => go(1)} aria-label="Sau" style={navBtnStyle('right')}><ChevronRight size={22} /></button>
+              <button onClick={() => go(-1)} aria-label="Tài liệu trước" title="Tài liệu trước" style={navBtnStyle('left')}><ChevronLeft size={22} /></button>
+              <button onClick={() => go(1)} aria-label="Tài liệu tiếp theo" title="Tài liệu tiếp theo" style={navBtnStyle('right')}><ChevronRight size={22} /></button>
             </>
           )}
         </div>
@@ -57,7 +66,7 @@ export default function FileViewer({ files, onClose, title, aside, headerExtra }
         {multi && (
           <div style={{ display: 'flex', gap: 6, padding: 8, overflowX: 'auto', borderTop: '1px solid #EEE', background: '#FAFAFA' }}>
             {files.map((f, k) => (
-              <button key={k} onClick={() => setIdx(k)} title={`Trang ${k + 1}`}
+              <button key={k} onClick={() => setIdx(k)} title={`Trang ${k + 1}`} aria-label={`Trang ${k + 1}`}
                 style={{
                   width: 56, height: 56, flexShrink: 0, borderRadius: 8, overflow: 'hidden', cursor: 'pointer', padding: 0,
                   border: k === i ? '2px solid #C62828' : '2px solid transparent', background: '#EEE',

@@ -58,7 +58,7 @@ function VideoField({ label, hint, saved, value, onChange, onRemoveSaved }: {
           <a href={saved.url} target="_blank" rel="noreferrer" style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#1565C0' }}>
             {saved.is_file ? 'Đang dùng file video đã tải lên' : `Đang dùng link: ${saved.url}`}
           </a>
-          {onRemoveSaved && <button type="button" className="btn btn-ghost btn-sm btn-icon" title="Xóa video" onClick={onRemoveSaved}><X size={13} /></button>}
+          {onRemoveSaved && <button type="button" className="btn btn-ghost btn-sm btn-icon" title="Xóa video" aria-label="Xóa video" onClick={onRemoveSaved}><X size={13} /></button>}
         </div>
       )}
       <div style={{ fontSize: '0.72rem', color: '#888', marginTop: 4 }}>{hint}</div>
@@ -88,7 +88,7 @@ function FilesField({ label, saved, picked, onPick, onView, onRemoveSaved }: {
         <div key={f.url} style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: '0.8rem', marginTop: 6, color: '#555' }}>
           <FileText size={13} color="#C62828" />
           <button type="button" onClick={() => onView(f.url)} style={{ flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', color: '#1565C0', background: 'none', border: 'none', padding: 0, textAlign: 'left', cursor: 'pointer', font: 'inherit' }}>{f.name}</button>
-          <button type="button" className="btn btn-ghost btn-sm btn-icon" title="Xóa file" onClick={() => onRemoveSaved(f.url)}><X size={13} /></button>
+          <button type="button" className="btn btn-ghost btn-sm btn-icon" title="Xóa file" aria-label="Xóa file" onClick={() => onRemoveSaved(f.url)}><X size={13} /></button>
         </div>
       ))}
     </div>
@@ -110,7 +110,9 @@ export default function OutlineManagement() {
   const [saving, setSaving] = useState<number | null>(null); // % tải lên (null = không lưu)
   const [viewer, setViewer] = useState<string[] | null>(null);
 
-  const load = () => api.get('/teacher/outlines').then((r) => setOutlines(r.data)).catch(() => setOutlines([]));
+  const load = () => api.get('/teacher/outlines')
+    .then((r) => setOutlines(r.data))
+    .catch((err) => { toast.error(err.response?.data?.message || 'Không tải được danh sách đề cương'); setOutlines([]); });
   useEffect(() => {
     load();
     api.get('/public/outlines/sections').then((r) => setSections(r.data)).catch(() => setSections([]));
@@ -136,12 +138,17 @@ export default function OutlineManagement() {
   };
   // Sau khi xoá file / video trong form: tải lại và cập nhật bản đang sửa
   const refreshEditing = async (id: number) => {
-    const r = await api.get('/teacher/outlines');
-    setOutlines(r.data);
-    setEditing(r.data.find((x: ManagedOutline) => x.id === id) || null);
+    try {
+      const r = await api.get('/teacher/outlines');
+      setOutlines(r.data);
+      setEditing(r.data.find((x: ManagedOutline) => x.id === id) || null);
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không tải lại được đề cương');
+    }
   };
 
   const save = async () => {
+    if (saving != null) return;
     if (!form.title.trim()) { toast.error('Cần tiêu đề đề cương'); return; }
     if (!form.grade) { toast.error('Chọn lớp cho đề cương'); return; }
     if ((editing?.answer_files.length || 0) + picked.answer_files.length > MAX_ANSWER_FILES) { toast.error(`Tối đa ${MAX_ANSWER_FILES} file đáp án`); return; }
@@ -176,15 +183,23 @@ export default function OutlineManagement() {
   };
   const removeVideo = async (kind: VideoKind) => {
     if (!editing || !confirm(kind === 'lecture_video' ? 'Xóa video bài giảng?' : 'Xóa video bài chữa?')) return;
-    await api.delete(`/teacher/outlines/${editing.id}/files/${kind}`);
-    setVideos((v) => ({ ...v, [kind]: emptyVideo() }));
-    await refreshEditing(editing.id);
+    try {
+      await api.delete(`/teacher/outlines/${editing.id}/files/${kind}`);
+      setVideos((v) => ({ ...v, [kind]: emptyVideo() }));
+      await refreshEditing(editing.id);
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không xóa được video');
+    }
   };
   const removeFile = async (kind: FileKind, url: string) => {
     if (!editing || !confirm(kind === 'answer_files' ? 'Xóa file đáp án này?' : 'Xóa file đề cương này?')) return;
     const file = decodeURIComponent(url.split('/').pop() || '');
-    await api.delete(`/teacher/outlines/${editing.id}/${kind === 'answer_files' ? 'answers' : 'outline-files'}/${encodeURIComponent(file)}`);
-    await refreshEditing(editing.id);
+    try {
+      await api.delete(`/teacher/outlines/${editing.id}/${kind === 'answer_files' ? 'answers' : 'outline-files'}/${encodeURIComponent(file)}`);
+      await refreshEditing(editing.id);
+    } catch (err: any) {
+      toast.error(err.response?.data?.message || 'Không xóa được file');
+    }
   };
 
   // Lọc theo năm học trước khi chia lớp để số đếm trên chip khớp năm học đang chọn
@@ -206,8 +221,11 @@ export default function OutlineManagement() {
       <Link to={`${base}/overview`} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, color: '#888', textDecoration: 'none', fontSize: '0.85rem', marginBottom: 6 }}>
         <ChevronLeft size={15} /> {user?.role === 'admin' ? 'Tổng quan' : 'Tổng quát'}
       </Link>
-      <h1 className="page-title">Đề cương</h1>
-      <p style={{ color: '#888', margin: '-0.5rem 0 1.25rem', fontSize: '0.9rem' }}>
+      <div className="page-head" style={{ marginBottom: '0.5rem' }}>
+        <h1 className="page-title" style={{ margin: 0 }}>Đề cương</h1>
+        <button className="btn btn-primary" onClick={openCreate}><Plus size={16} /> Thêm đề cương{typeof gradeFilter === 'number' ? ` lớp ${gradeFilter}` : ''}</button>
+      </div>
+      <p style={{ color: '#888', margin: '0 0 1.25rem', fontSize: '0.9rem' }}>
         Soạn đề cương ôn tập cho từng lớp: nội dung, video bài giảng, đáp án và video bài chữa. Đề cương đang hiện thì học sinh và khách (mục “Đề cương” ở trang chủ) đều xem được.
       </p>
 
@@ -219,19 +237,16 @@ export default function OutlineManagement() {
             </button>
           ))}
         </div>
-        <div style={{ display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'center' }}>
-          {years.length > 0 && (
-            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.85rem', color: '#666' }}>
-              <span>Năm học:</span>
-              <select className="input" style={{ width: 'auto', padding: '0.35rem 0.65rem', fontSize: '0.85rem' }} value={yearFilter} onChange={(e) => setYearFilter(e.target.value)}>
-                <option value="all">Tất cả năm học</option>
-                {years.map((y) => <option key={y} value={y}>{y}</option>)}
-                {hasBlankYear && <option value="">Chưa ghi năm học</option>}
-              </select>
-            </label>
-          )}
-          <button className="btn btn-primary" onClick={openCreate}><Plus size={16} /> Thêm đề cương{typeof gradeFilter === 'number' ? ` lớp ${gradeFilter}` : ''}</button>
-        </div>
+        {years.length > 0 && (
+          <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: '0.85rem', color: '#666' }}>
+            <span>Năm học:</span>
+            <select className="input" style={{ width: 'auto', padding: '0.35rem 0.65rem', fontSize: '0.85rem' }} value={yearFilter} onChange={(e) => setYearFilter(e.target.value)}>
+              <option value="all">Tất cả năm học</option>
+              {years.map((y) => <option key={y} value={y}>{y}</option>)}
+              {hasBlankYear && <option value="">Chưa ghi năm học</option>}
+            </select>
+          </label>
+        )}
       </div>
 
       {outlines === null ? <div style={{ color: '#999' }}>Đang tải…</div> : visible.length === 0 ? (
@@ -247,7 +262,7 @@ export default function OutlineManagement() {
             {items.map((o) => (
               <div key={o.id} className="card" style={{ padding: '1rem 1.1rem', opacity: o.active ? 1 : 0.6, display: 'flex', flexDirection: 'column', gap: 6 }}>
                 <div style={{ display: 'flex', alignItems: 'flex-start', gap: 8, flexWrap: 'wrap' }}>
-                  <div style={{ flex: 1, minWidth: 0, fontWeight: 800, fontSize: '1rem', color: '#1A1A2E' }}>{o.title}</div>
+                  <div style={{ flex: '1 1 180px', minWidth: 0, fontWeight: 800, fontSize: '1rem', color: '#1A1A2E' }}>{o.title}</div>
                   {o.school_year && <span className="badge badge-gray">{o.school_year}</span>}
                   {sectionName(o.section_id) && <span className="badge badge-blue">{sectionName(o.section_id)}</span>}
                   {!o.active && <span className="badge badge-gray">Đang ẩn</span>}
@@ -270,9 +285,9 @@ export default function OutlineManagement() {
                     : o.answer_files.length > 0 && <button className="btn btn-ghost btn-sm" onClick={() => setViewer(o.answer_files.map((f) => f.url))}><FileText size={13} /> Xem đáp án</button>}
                   <span style={{ flex: 1 }} />
                   {o.can_edit && <>
-                    <button className="btn btn-ghost btn-sm btn-icon" title={o.active ? 'Ẩn khỏi học sinh và khách' : 'Hiện cho học sinh và khách'} onClick={() => toggleActive(o)}>{o.active ? <EyeOff size={14} /> : <Eye size={14} />}</button>
-                    <button className="btn btn-ghost btn-sm btn-icon" title="Sửa" onClick={() => openEdit(o)}><Edit size={14} /></button>
-                    <button className="btn btn-ghost btn-sm btn-icon" title="Xóa" style={{ color: '#C62828' }} onClick={() => remove(o)}><Trash2 size={14} /></button>
+                    <button className="btn btn-ghost btn-sm btn-icon" title={o.active ? 'Ẩn khỏi học sinh và khách' : 'Hiện cho học sinh và khách'} aria-label={o.active ? 'Ẩn đề cương' : 'Hiện đề cương'} onClick={() => toggleActive(o)}>{o.active ? <EyeOff size={14} /> : <Eye size={14} />}</button>
+                    <button className="btn btn-ghost btn-sm btn-icon" title="Sửa đề cương" aria-label="Sửa đề cương" onClick={() => openEdit(o)}><Edit size={14} /></button>
+                    <button className="btn btn-ghost btn-sm btn-icon" title="Xóa đề cương" aria-label="Xóa đề cương" style={{ color: '#C62828' }} onClick={() => remove(o)}><Trash2 size={14} /></button>
                   </>}
                 </div>
               </div>

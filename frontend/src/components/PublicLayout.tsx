@@ -61,7 +61,7 @@ export default function PublicLayout({ children }: { children: ReactNode }) {
               const active = n.to === '/' ? pathname === '/' : pathname.startsWith(n.to);
               return (
                 <Link key={n.to} to={n.to} style={{
-                  color: active ? '#C62828' : solid ? '#444' : 'rgba(255,255,255,0.85)',
+                  color: active ? (solid ? '#C62828' : '#FF8A80') : solid ? '#444' : 'rgba(255,255,255,0.85)',
                   textDecoration: 'none', fontWeight: active ? 700 : 500, fontSize: '0.9rem',
                   padding: '6px 12px', borderRadius: 8, transition: 'all 0.15s',
                 }}
@@ -81,11 +81,11 @@ export default function PublicLayout({ children }: { children: ReactNode }) {
           </div>
 
           {/* Điện thoại: "Liên hệ" + Đăng nhập để ngoài (máy tính đã có ở thanh trên) */}
-          <Link to="/thi-thu" className="mobile-only" style={{ color: pathname.startsWith('/thi-thu') ? '#C62828' : solid ? '#444' : 'rgba(255,255,255,0.9)', textDecoration: 'none', fontWeight: 700, fontSize: '0.88rem', padding: '6px 6px', whiteSpace: 'nowrap' }}>Thi thử</Link>
-          <Link to="/de-cuong" className="mobile-only" style={{ color: pathname.startsWith('/de-cuong') ? '#C62828' : solid ? '#444' : 'rgba(255,255,255,0.9)', textDecoration: 'none', fontWeight: 700, fontSize: '0.88rem', padding: '6px 6px', whiteSpace: 'nowrap' }}>Đề cương</Link>
+          <Link to="/thi-thu" className="mobile-only" style={{ color: pathname.startsWith('/thi-thu') ? (solid ? '#C62828' : '#FF8A80') : solid ? '#444' : 'rgba(255,255,255,0.9)', textDecoration: 'none', fontWeight: 700, fontSize: '0.88rem', padding: '6px 6px', whiteSpace: 'nowrap' }}>Thi thử</Link>
+          <Link to="/de-cuong" className="mobile-only" style={{ color: pathname.startsWith('/de-cuong') ? (solid ? '#C62828' : '#FF8A80') : solid ? '#444' : 'rgba(255,255,255,0.9)', textDecoration: 'none', fontWeight: 700, fontSize: '0.88rem', padding: '6px 6px', whiteSpace: 'nowrap' }}>Đề cương</Link>
           <a href="#contact" className="mobile-only" style={{ color: solid ? '#444' : 'rgba(255,255,255,0.9)', textDecoration: 'none', fontWeight: 600, fontSize: '0.88rem', padding: '6px 6px', whiteSpace: 'nowrap' }}>Liên hệ</a>
           {!user && (
-            <Link to="/login" className="btn btn-primary btn-sm mobile-only" style={{ whiteSpace: 'nowrap' }} aria-label="Đăng nhập"><LogIn size={14} /> <span className="hide-xs">Đăng nhập</span></Link>
+            <Link to="/login" className="btn btn-primary btn-sm mobile-only" style={{ whiteSpace: 'nowrap' }} aria-label="Đăng nhập" title="Đăng nhập"><LogIn size={14} /> <span className="hide-xs">Đăng nhập</span></Link>
           )}
 
           {/* Đã đăng nhập: nút tài khoản giống trong trang học (cả máy tính lẫn điện thoại) — bấm để vào học / đăng xuất */}

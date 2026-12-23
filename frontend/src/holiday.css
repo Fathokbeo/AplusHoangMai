@@ -84,7 +84,7 @@ html[data-holiday] .stat-card { border-top: 3px solid color-mix(in srgb, var(--h
 .hd-banner-label { font-size: 0.72rem; font-weight: 800; letter-spacing: 0.08em; text-transform: uppercase; color: var(--hd-primary); }
 .hd-banner-text { font-size: 0.9rem; font-weight: 600; color: #333; line-height: 1.45; }
 .hd-banner-close {
-  order: 3; flex-shrink: 0; width: 28px; height: 28px; border-radius: 8px; border: none; cursor: pointer;
+  order: 3; flex-shrink: 0; width: 40px; height: 40px; margin: -4px -6px -4px 0; border-radius: 8px; border: none; cursor: pointer;
   background: transparent; color: #999; display: flex; align-items: center; justify-content: center;
 }
 .hd-banner-close:hover { background: rgba(0, 0, 0, 0.06); color: #555; }
