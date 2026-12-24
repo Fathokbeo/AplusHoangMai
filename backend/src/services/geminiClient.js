@@ -31,6 +31,7 @@ function postJson(url, key, payload, timeoutMs) {
 }
 
 const keys = require('./aiKeys');
+const pacer = require('./geminiPacer');
 const claude = require('./claudeClient');
 const claudeRoles = require('./claudeRoles');
 const geminiKeys = () => keys.allKeys().filter((k) => k.provider === 'gemini');
@@ -104,6 +105,13 @@ function apiError(model, status, body) {
   // Tên hạn mức bị chạm (theo phút / token / ngày) — để log biết chính xác vì sao bị từ chối
   const ids = qf ? [...new Set((qf.violations || []).map((v) => v && v.quotaId).filter(Boolean))] : [];
   if (ids.length) err.message += ` [quota: ${ids.join(', ').slice(0, 200)}]`;
+  // Hạn mức theo phút do Google báo về để pacer học theo từng key × model (không lấy PerDay)
+  if (qf && Array.isArray(qf.violations)) {
+    const ml = qf.violations
+      .filter((v) => v && /PerMinute/i.test(String(v.quotaId || '')) && Number(v.quotaValue) > 0)
+      .map((v) => ({ kind: /token/i.test(String(v.quotaId)) ? 'tpm' : 'rpm', value: Number(v.quotaValue) }));
+    if (ml.length) err.minuteLimits = ml;
+  }
   return err;
 }
 
@@ -185,6 +193,18 @@ function isKeyError(err) {
 const overloadedUntil = new Map();
 const OVERLOAD_COOLDOWN_MS = () => Math.max(10_000, Number(process.env.GEMINI_OVERLOAD_COOLDOWN_MS) || 120_000);
 const modelOverloaded = (model) => (overloadedUntil.get(model) || 0) > Date.now();
+// Hết giờ nghỉ → chỉ 1 lượt THỬ DÒ: đóng model thêm 30 giây cho các nhóm khác, dò thành công mới mở lại cho mọi nhóm
+// (24/12/2026: 142/150 lượt lỗi là quá tải).
+const overloadedAt = new Map(); // model → lúc báo quá tải gần nhất
+const PROBE_MS = 30_000;
+// Trước khi gửi: null = model đang đóng; 0 = đang mở; số khác = lượt này là lượt dò (mốc đóng nó vừa đặt)
+function claimModel(model) {
+  if (!overloadedUntil.has(model)) return 0;
+  if (modelOverloaded(model)) return null;
+  const until = Date.now() + PROBE_MS;
+  overloadedUntil.set(model, until);
+  return until;
+}
 
 // ── Điểm vào chung: Gemini trước (miễn phí / rẻ), Claude là ƯU TIÊN CUỐI ─────────────────────────────
 // models có thể lẫn cả "gemini-..." lẫn "claude-...". Chỉ khi Gemini không chấm được (mọi key hết lượt quá 90 giây,
@@ -333,6 +353,7 @@ async function generateGemini(models, parts, opts = {}) {
   let lastErr;
   const overloadRetries = opts.overloadRetries ?? 3;
   if (!geminiKeys().length) throw new Error('Chưa có API key Gemini nào (thêm ở trang Admin → AI chấm bài, hoặc GEMINI_API_KEY)');
+  const estTokens = pacer.estimateTokens(parts);
   // Chờ key rảnh / model hết quá tải tối đa 10 phút (không tính vào 3 vòng thử). Có Claude dự phòng → chỉ chờ 5 phút
   // rồi nhường Claude, để bài không đứng quá lâu khi Gemini quá tải kéo dài.
   const busyUntil = Date.now() + (opts.claudeBackup ? 5 : 10) * 60_000;
@@ -346,18 +367,41 @@ async function generateGemini(models, parts, opts = {}) {
       for (const key of keys.keysFor(model)) {
         if (!keys.usableNow(key, model)) continue; // nhóm chạy song song khác vừa báo key này hết lượt model này
         if (keys.busy(key, model)) { skippedBusy = true; continue; } // đang có lượt khác chạy cặp này → key/model khác
+        if (pacer.waitMs(key, model, estTokens) > 0) { skippedBusy = true; continue; } // sắp chạm giới hạn/phút → key/model khác
         for (;;) {
           const t0 = Date.now();
+          let probe = 0;
           try {
-            keys.acquire(key, model);
             let r;
-            try { r = await generateOnce(model, parts, opts, key); } finally { keys.release(key, model); }
+            let aborted = null;
+            keys.acquire(key, model);
+            try {
+              const gap = pacer.nextSlot(model);
+              if (gap > 0) await new Promise((res) => setTimeout(res, gap));
+              if (!keys.usableNow(key, model)) { aborted = 'key'; }
+              else if (models.length > 1 && (probe = claimModel(model)) === null) { skippedOverload = true; aborted = 'model'; }
+              else {
+                const ticket = pacer.start(key, model, estTokens);
+                const sentAt = Date.now();
+                r = await generateOnce(model, parts, opts, key);
+                // Lượt gửi trước lần báo quá tải gần nhất thì không chứng tỏ model đã hết quá tải
+                if (sentAt > (overloadedAt.get(model) || 0)) overloadedUntil.delete(model);
+                pacer.finish(ticket, r.usage && r.usage.promptTokenCount);
+              }
+            } finally {
+              keys.release(key, model);
+            }
+            if (aborted === 'key') break;
+            if (aborted === 'model') { modelBroken = true; break; }
             keys.markOk(key);
             if (process.env.GRADING_DEBUG) console.log(`[gemini] ${model} [${keys.mask(key)}] OK ${Math.round((Date.now() - t0) / 1000)}s`, JSON.stringify(r.usage));
             return { ...r, key: keys.mask(key) };
           } catch (err) {
             lastErr = err;
+            // Lượt dò hỏng vì lý do khác quá tải (key hết lượt, key lỗi...) → trả quyền dò cho lượt kế tiếp
+            if (probe && overloadedUntil.get(model) === probe) overloadedUntil.set(model, Date.now());
             if (err.status === 429 || isQuotaError(err)) {
+              pacer.learn(key, model, err);
               keys.markLimited(key, model, err.retryDelaySec, err.message);
               console.warn(`[gemini] ${model} [${keys.mask(key)}] hết lượt → đổi key (${err.retryDelaySec ? `thử lại sau ${err.retryDelaySec}s; ` : ''}${String(err.message).replace(/\s+/g, ' ').slice(0, 120)} ${(String(err.message).match(/\[(PerDay|quota:[^\]]*)\]/g) || []).join(' ')})`);
               break; // key tiếp theo
@@ -372,6 +416,7 @@ async function generateGemini(models, parts, opts = {}) {
             // Quá tải là của MODEL (đổi key không giúp gì). Còn model khác → đánh dấu model này quá tải cho mọi nhóm,
             // sang model kế tiếp ngay. Chỉ còn 1 model → chờ 10s, 20s, 40s rồi thử lại.
             if (overloaded && models.length > 1) {
+              overloadedAt.set(model, Date.now());
               overloadedUntil.set(model, Date.now() + OVERLOAD_COOLDOWN_MS());
               console.warn(`[gemini] ${model} quá tải → tạm bỏ model này ${Math.round(OVERLOAD_COOLDOWN_MS() / 1000)}s, dùng model kế tiếp`);
               modelBroken = true;
