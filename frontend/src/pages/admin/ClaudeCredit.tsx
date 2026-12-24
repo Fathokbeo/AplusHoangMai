@@ -172,7 +172,7 @@ export default function ClaudeCredit({ hasKey = true }: { hasKey?: boolean }) {
 
       {/* Lịch sử */}
       {r.history.length > 0 && (
-        <div className="table-wrap" style={{ marginTop: 12 }}>
+        <div className="table-wrap scroll-7" tabIndex={0} role="region" aria-label="Lịch sử chi tiêu Claude theo ngày" style={{ marginTop: 12 }}>
           <table>
             <thead>
               <tr><th>Ngày</th><th>Đã tiêu</th><th>Số bài</th><th>TB/bài</th><th>Lượt gọi</th><th>Token vào</th><th>Đọc cache</th><th>Token ra</th></tr>
@@ -195,6 +195,7 @@ export default function ClaudeCredit({ hasKey = true }: { hasKey?: boolean }) {
         </div>
       )}
       <div style={{ fontSize: '0.72rem', color: '#999', marginTop: 6 }}>
+        {r.history.length > 7 && <>Đang hiện 7 ngày gần nhất, cuộn trong bảng để xem đủ {r.history.length} ngày. </>}
         Số tiền là ƯỚC TÍNH theo bảng giá (tính cả cache); số chính xác xem ở console.anthropic.com → Usage. Trước khi Claude chấm một nhóm bài, hệ thống giữ trước đủ tiền cho cả nhóm — không đủ thì không gửi. Nhóm đang chấm dở được chấm nốt, nhưng tiêu tới trần + 10% là Claude dừng hẳn tới 0h (bài còn lại chờ Gemini / ngày mai).
       </div>
     </div>

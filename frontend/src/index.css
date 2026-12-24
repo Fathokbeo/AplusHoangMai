@@ -145,6 +145,10 @@ table { width: 100%; border-collapse: collapse; background: white; }
 thead tr { background: #F9F9F9; }
 th { padding: 0.75rem 1rem; text-align: left; font-weight: 600; color: #555; font-size: 0.82rem; text-transform: uppercase; letter-spacing: 0.05em; border-bottom: 2px solid #EEEEEE; }
 td { padding: 0.7rem 1rem; border-bottom: 1px solid #F0F0F0; font-size: 0.9rem; }
+/* Bảng dài: hiện ~7 dòng (dòng thứ 8 ló một nửa để biết còn nữa), cuộn trong khung, tiêu đề đứng yên */
+.table-wrap.scroll-7 { max-height: 24rem; overflow-y: auto; }
+.scroll-7 th, .scroll-7 td { white-space: nowrap; }
+.scroll-7 th { position: sticky; top: 0; z-index: 1; background: #F9F9F9; box-shadow: inset 0 -2px 0 #EEEEEE; }
 tbody tr:last-child td { border-bottom: none; }
 tbody tr:hover { background: #FAFAFA; }
 
