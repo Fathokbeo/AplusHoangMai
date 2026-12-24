@@ -142,6 +142,39 @@ const B = 'gemini-3.8-flash';
   assert.strictEqual(sent.filter((s) => s.model === D).length, 1, 'chỉ 1 lượt mất vì quá tải');
   console.log('  ✓ quá tải: không gọi dồn');
 
+  // 7e) Hết giờ nghỉ quá tải → chỉ 1 lượt THỬ DÒ, các nhóm khác vẫn dùng model kế tiếp cho tới khi dò thành công
+  const realNow = Date.now; let skew = 0; Date.now = () => realNow() + skew;
+  const nOf = (m) => sent.filter((s) => s.model === m).length;
+  const run = (n) => Promise.all(Array.from({ length: n }, () => gc.generateJson([D, E], parts, {})));
+  const jump = () => { skew += 121_000; sent = []; };
+  const BUSY = { status: 503, body: { error: { message: 'The model is overloaded', status: 'UNAVAILABLE' } }, delay: 30 };
+  process.env.GEMINI_MODEL_GAP_MS = '0';
+  answer = (m) => (m === D ? BUSY : OK);
+  jump(); await run(3);
+  assert.strictEqual(nOf(D), 1, 'vẫn quá tải: chỉ mất 1 lượt dò');
+  answer = (m) => (m === D ? { ...OK, delay: 60 } : OK);
+  sent = []; await run(2);
+  assert.strictEqual(nOf(D), 0, 'dò hỏng → nghỉ tiếp');
+  jump(); await run(3);
+  assert.strictEqual(nOf(D), 1, 'đang dò: nhóm khác chưa dùng');
+  sent = []; await run(3);
+  assert.strictEqual(nOf(D), 3, 'dò thành công → mở lại cho mọi nhóm');
+  // Lượt dò gặp 429 của riêng 1 key → dò tiếp bằng key khác, không bỏ model
+  answer = (m) => (m === D ? BUSY : OK); await run(1);
+  let k429 = null;
+  answer = (m, k) => { if (m !== D) return OK; if (!k429) k429 = k; return k === k429 ? { status: 429, body: { error: { message: 'Quota exceeded' } } } : OK; };
+  jump();
+  assert.strictEqual((await run(1))[0].model, D);
+  assert.strictEqual(nOf(D), 2);
+  // Lượt cũ (gửi TRƯỚC khi model báo quá tải) xong sau → không được mở lại model
+  skew += 300_000; sent = [];
+  answer = (m) => (m === D ? (nOf(D) === 1 ? { ...OK, delay: 150 } : BUSY) : OK);
+  const slow = run(1); await sleep(20); await run(1); await slow;
+  sent = []; await run(1);
+  assert.strictEqual(nOf(D), 0, 'thành công của lượt cũ không xoá trạng thái quá tải');
+  Date.now = realNow;
+  console.log('  ✓ thử dò 1 lượt khi hết giờ nghỉ quá tải');
+
   // 7d) 429 theo phút → đọc quotaValue của Google và nhớ cho key đó
   pacer._reset(); sent = [];
   process.env.GEMINI_MODEL_GAP_MS = '0';
