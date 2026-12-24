@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import api from '../../lib/api';
 import { toast } from '../../components/Toast';
+import useIsMobile from '../../lib/useIsMobile';
 import { KeyRound, Plus, Trash2, Eye, EyeOff, ShieldCheck, RefreshCw, Bot } from 'lucide-react';
 import ClaudeCredit from './ClaudeCredit';
 import ClaudeModels from './ClaudeModels';
@@ -26,6 +27,11 @@ const ERROR_LABELS: [Outcome, string][] = [
 const errorsOf = (c: UsageCounts) => (c.calls || 0) - (c.ok || 0);
 const errorDetail = (c: UsageCounts) => ERROR_LABELS.filter(([k]) => c[k] > 0).map(([k, l]) => `${l}: ${c[k]}`).join(', ');
 
+// Bảng lượt gọi theo model: cột số hẹp nằm sát tên model, phần rộng còn lại dành cho lý do thất bại
+const usageTh = { padding: '6px var(--usage-px)', fontSize: '0.72rem', whiteSpace: 'nowrap' } as const;
+const usageTd = { padding: '6px var(--usage-px)', fontSize: '0.82rem' } as const;
+const usageNum = { textAlign: 'right', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' } as const;
+
 const isClaude = (m: string) => m.startsWith('claude-');
 const hhmm = (t: number) => new Date(t).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' });
 
@@ -44,6 +50,7 @@ function keyStatus(k: KeyRow, strong: string[]) {
 }
 
 export default function AiKeys() {
+  const isMobile = useIsMobile();
   const [data, setData] = useState<{ models: string[]; strong?: string[]; fallback?: string[]; keys: KeyRow[]; usage?: Usage } | null>(null);
   const [text, setText] = useState('');
   const [label, setLabel] = useState('');
@@ -170,31 +177,36 @@ export default function AiKeys() {
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' }}>
             <span className="badge badge-purple">Tổng: {usage.total.calls} lượt</span>
             <span className="badge badge-green">Thành công: {usage.total.ok}</span>
-            {ERROR_LABELS.filter(([k]) => usage.total[k] > 0).map(([k, l]) => (
-              <span key={k} className={`badge ${k === 'quota_day' || k === 'key_error' ? 'badge-red' : 'badge-orange'}`}>{l}: {usage.total[k]}</span>
-            ))}
-            {usage.total.calls > 0 && (
-              <span style={{ fontSize: '0.78rem', color: errorsOf(usage.total) ? '#C62828' : '#2E7D32' }}>
-                — {Math.round((errorsOf(usage.total) / usage.total.calls) * 100)}% lượt lỗi (Google vẫn trừ lượt)
-              </span>
-            )}
+            <span className={`badge ${errorsOf(usage.total) ? 'badge-red' : 'badge-gray'}`}>
+              Thất bại: {errorsOf(usage.total)}{usage.total.calls > 0 && ` (${Math.round((errorsOf(usage.total) / usage.total.calls) * 100)}%)`}
+            </span>
           </div>
+          {errorsOf(usage.total) > 0 && (
+            <div style={{ marginTop: 6, fontSize: '0.8rem' }}><strong>Lý do thất bại:</strong> {errorDetail(usage.total)}</div>
+          )}
           {Object.keys(usage.models).length > 0 && (
-            <div className="table-wrap" style={{ marginTop: 8 }}>
-              <table style={{ fontSize: '0.78rem', borderCollapse: 'collapse' }}>
+            <div style={{ marginTop: 10, overflowX: 'auto', ['--usage-px' as string]: isMobile ? '4px' : '10px' }}>
+              <table>
                 <thead>
-                  <tr style={{ color: '#888' }}>
-                    <th style={{ textAlign: 'left', padding: '2px 12px 2px 0' }}>Model</th>
-                    <th style={{ textAlign: 'right', padding: '2px 12px 2px 0' }}>Lượt</th>
-                    <th style={{ textAlign: 'right', padding: '2px 0' }}>Thành công</th>
+                  <tr>
+                    <th style={usageTh}>Model</th>
+                    <th style={{ ...usageTh, ...usageNum }}>Lượt</th>
+                    <th style={{ ...usageTh, ...usageNum }}>{isMobile ? 'Được' : 'Thành công'}</th>
+                    <th style={{ ...usageTh, ...usageNum }}>{isMobile ? 'Lỗi' : 'Thất bại'}</th>
+                    {!isMobile && <th style={{ ...usageTh, width: '100%', paddingLeft: 28 }}>Lý do thất bại</th>}
                   </tr>
                 </thead>
                 <tbody>
                   {Object.entries(usage.models).sort((a, b) => b[1].calls - a[1].calls).map(([m, c]) => (
-                    <tr key={m} title={errorDetail(c) || 'Không có lỗi'}>
-                      <td style={{ padding: '2px 12px 2px 0' }}><code>{m}</code></td>
-                      <td style={{ textAlign: 'right', padding: '2px 12px 2px 0' }}>{c.calls}</td>
-                      <td style={{ textAlign: 'right', padding: '2px 0', color: c.ok < c.calls ? '#E65100' : '#2E7D32' }}>{c.ok}</td>
+                    <tr key={m}>
+                      <td style={{ ...usageTd, width: isMobile ? '100%' : undefined }}>
+                        <code style={{ whiteSpace: 'nowrap', fontSize: isMobile ? '0.76rem' : undefined }}>{m}</code>
+                        {isMobile && errorsOf(c) > 0 && <div style={{ fontSize: '0.74rem', color: '#777', lineHeight: 1.4 }}>{errorDetail(c)}</div>}
+                      </td>
+                      <td style={{ ...usageTd, ...usageNum }}>{c.calls}</td>
+                      <td style={{ ...usageTd, ...usageNum, color: c.ok ? '#2E7D32' : '#999' }}>{c.ok}</td>
+                      <td style={{ ...usageTd, ...usageNum, color: errorsOf(c) ? '#C62828' : '#999', fontWeight: errorsOf(c) ? 600 : 400 }}>{errorsOf(c)}</td>
+                      {!isMobile && <td style={{ ...usageTd, color: '#777', paddingLeft: 28 }}>{errorDetail(c) || '—'}</td>}
                     </tr>
                   ))}
                 </tbody>
@@ -275,9 +287,10 @@ export default function AiKeys() {
                       {k.label || (k.source === 'env' ? 'Biến môi trường (.env / Render)' : 'Không ghi chú')}
                     </div>
                     {k.provider !== 'claude' && k.active && (
-                      <div style={{ fontSize: '0.72rem', color: '#777' }} title={k.today ? (errorDetail(k.today) || 'Không có lỗi') : 'Chưa gọi lượt nào hôm nay'}>
+                      <div style={{ fontSize: '0.72rem', color: '#777' }}>
                         Hôm nay: {k.today?.calls || 0} lượt · {k.today?.ok || 0} thành công ·{' '}
                         <span style={{ color: k.today && errorsOf(k.today) ? '#C62828' : undefined }}>{k.today ? errorsOf(k.today) : 0} lỗi</span>
+                        {k.today && errorsOf(k.today) > 0 && <div style={{ color: '#999', maxWidth: 280 }}>{errorDetail(k.today)}</div>}
                       </div>
                     )}
                   </td>
