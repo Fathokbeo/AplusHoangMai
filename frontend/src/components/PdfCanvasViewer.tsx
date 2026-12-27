@@ -118,10 +118,10 @@ export default function PdfCanvasViewer({ url, zoom, columns = 1 }: Props) {
   return (
     <div ref={containerRef} style={columns > 1
       ? { width: '100%', height: '100%', overflow: 'auto', display: 'grid', gridTemplateColumns: `repeat(${columns}, max-content)`, justifyContent: 'center', alignContent: 'start', gap: GAP, padding: 16 }
-      : { width: '100%', height: '100%', overflow: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: GAP, padding: 16 }}>
+      : { width: '100%', height: '100%', overflow: 'auto', display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: GAP, padding: 16 }}>
       {status === 'loading' && <div style={{ color: '#999', fontSize: '0.85rem', margin: 'auto', gridColumn: '1 / -1' }}>Đang tải đề bài...</div>}
       {Array.from({ length: numPages }, (_, i) => i + 1).map((p) => (
-        <canvas key={p} data-page={p} style={{ boxShadow: '0 2px 10px rgba(0,0,0,0.18)', background: 'white', flexShrink: 0 }} />
+        <canvas key={p} data-page={p} style={{ boxShadow: '0 2px 10px rgba(0,0,0,0.18)', background: 'white', flexShrink: 0, margin: columns > 1 ? undefined : '0 auto' }} />
       ))}
     </div>
   );

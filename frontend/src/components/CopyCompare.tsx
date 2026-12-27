@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { X, ShieldOff, Bot, AlertTriangle } from 'lucide-react';
 import RotatedImage from './RotatedImage';
+import ZoomPane from './ZoomPane';
 import { originalPagesInOrder } from '../lib/gradedPages';
 
 // Cặp bài nghi chép nhau (server: copyCheck.flagsForHomework)
@@ -89,15 +90,19 @@ export default function CopyCompare({ flag, subA, subB, onClose, onDismiss, onCo
           {name}{sub?.score != null ? <span style={{ fontWeight: 400, color: '#777' }}> · {sub.score} điểm</span> : null}
           {useOrdered && <div style={{ fontWeight: 400, fontSize: '0.72rem', color: '#888' }}>Đã xoay &amp; sắp theo thứ tự trang AI đọc</div>}
         </div>
-        <div style={{ flex: 1, minHeight: 0, overflowY: 'auto', background: '#2A2A35', padding: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
-          {urls.length === 0 && orderedItems.length === 0 && <div style={{ color: '#ddd', textAlign: 'center', padding: '2rem' }}>Không có ảnh bài nộp</div>}
-          {orderedItems.map((p, k) => (isPdf(p.url)
-            ? <iframe key={`o${k}`} src={p.url} title={`${name} — file PDF`} style={{ width: '100%', height: '80vh', border: 'none', background: 'white', flexShrink: 0 }} />
-            : <RotatedImage key={`o${k}`} src={p.url} rotate={p.rotate} alt={`${name} — trang ${k + 1}`} />))}
-          {urls.map((u, k) => (isPdf(u)
-            ? <iframe key={k} src={u} title={`${name} — file ${k + 1}`} style={{ width: '100%', height: '80vh', border: 'none', background: 'white', flexShrink: 0 }} />
-            : <img key={k} src={u} alt={`${name} — trang ${k + 1}`} style={{ width: '100%', height: 'auto', background: 'white', flexShrink: 0 }} />))}
-        </div>
+        <ZoomPane style={{ flex: 1, background: '#2A2A35' }}>
+          {(zoom) => (
+            <div data-zoom-content="" style={{ width: `${zoom * 100}%`, padding: 8, display: 'flex', flexDirection: 'column', gap: 8 }}>
+              {urls.length === 0 && orderedItems.length === 0 && <div style={{ color: '#ddd', textAlign: 'center', padding: '2rem' }}>Không có ảnh bài nộp</div>}
+              {orderedItems.map((p, k) => (isPdf(p.url)
+                ? <iframe key={`o${k}`} src={p.url} title={`${name} — file PDF`} style={{ width: '100%', height: '80vh', border: 'none', background: 'white', flexShrink: 0 }} />
+                : <RotatedImage key={`o${k}`} src={p.url} rotate={p.rotate} alt={`${name} — trang ${k + 1}`} />))}
+              {urls.map((u, k) => (isPdf(u)
+                ? <iframe key={k} src={u} title={`${name} — file ${k + 1}`} style={{ width: '100%', height: '80vh', border: 'none', background: 'white', flexShrink: 0 }} />
+                : <img key={k} src={u} alt={`${name} — trang ${k + 1}`} draggable={false} style={{ width: '100%', height: 'auto', display: 'block', background: 'white', flexShrink: 0 }} />))}
+            </div>
+          )}
+        </ZoomPane>
       </div>
     );
   };
