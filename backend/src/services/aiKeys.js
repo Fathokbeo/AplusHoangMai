@@ -144,10 +144,10 @@ function markLimited(key, model, retryDelaySec, message) {
 // (mặc định 1) cùng lúc: nhóm chấm khác thấy cặp đó đang bận thì dùng key khác, hoặc model kế tiếp trên key rảnh,
 // thay vì dồn vào cùng 1 key rồi chạm giới hạn/phút và đứng chờ.
 const inflight = new Map();
-// Claude: giới hạn tính theo tổ chức (lượt/token mỗi phút, cao hơn nhiều free tier Google) → mặc định 4 lượt song song
+// Claude: giới hạn tính theo tổ chức (lượt/token mỗi phút, cao hơn nhiều free tier Google) → mặc định 8 lượt song song
 // mỗi key (CLAUDE_INFLIGHT_PER_KEY); lượt cùng tiền tố cache tự chờ nhau ở claudeClient để đọc cache.
 const inflightMax = (key) => (providerOfKey(key) === 'claude'
-  ? Math.max(1, Number(process.env.CLAUDE_INFLIGHT_PER_KEY) || 4)
+  ? Math.max(1, Number(process.env.CLAUDE_INFLIGHT_PER_KEY) || 8)
   : Math.max(1, Number(process.env.GEMINI_INFLIGHT_PER_KEY_MODEL) || 1));
 const ifKey = (key, model) => `${model}|${key}`;
 function busy(key, model) { return (inflight.get(ifKey(key, model)) || 0) >= inflightMax(key); }

@@ -577,7 +577,7 @@ async function gradeGroupInner(common, students) {
   // ── Prompt chia 2 phần để Gemini tự CACHE phần đầu: phần ĐẦU giống nhau cho mọi bài nộp của cùng một bài
   //    tập (luật chấm + file đáp án), phần SAU là bài làm từng học sinh + nhiệm vụ của lượt gọi.
   const intro = `Bạn là giáo viên Toán chấm bài cực kỳ cẩn thận. Chấm bài làm của học sinh trên thang ${maxScore} điểm cho phần được giao.
-${scopeBlock}${answerKeyBlock}${noteBlock}${lessonBlock}${hintBlock}
+${noteBlock}${scopeBlock}${answerKeyBlock}${lessonBlock}${hintBlock}
 LUẬT CHẤM MẶC ĐỊNH:
 ${ruleLines.join('\n')}
 
@@ -646,11 +646,14 @@ ${hasAnswerFile ? '\nTài liệu đính kèm ngay sau đây là FILE ĐÁP ÁN /
     ? `\nLƯỢT NÀY CÓ ${subset.length} HỌC SINH (${subset.map((s) => `S${s.idx}`).join(', ')}) LÀM CÙNG ĐỀ: chấm RIÊNG TỪNG HỌC SINH theo đúng CÁCH CHẤM BẮT BUỘC, tuyệt đối không lẫn bài làm của em này sang em khác. Trả về mảng students, mỗi phần tử có student = số thứ tự học sinh (S2 → 2); page/page_order/errors.page là số TRANG trong bài của CHÍNH học sinh đó (nhãn "S2 – TRANG 3" → page 3).`
     : '');
 
+  // Ghi chú đứng đầu lời dặn, còn đáp án + ảnh bài làm rất dài chen giữa → nhắc lại ngay trước khi AI chấm / đối chiếu
+  const noteReminder = hasNote ? `\nNHẮC LẠI — GHI CHÚ CỦA GIÁO VIÊN LUÔN ĐỨNG TRÊN HẾT, trái với biểu điểm trong file đáp án thì BỎ biểu điểm, theo ghi chú:${noteBlock}` : '';
+
   const gradeTask = (variant, subset) => ({
     text: (variant === 1
       ? `NHIỆM VỤ: Chấm độc lập bài làm trên theo đúng CÁCH CHẤM BẮT BUỘC. feedback: nhận xét tổng quan ngắn bằng tiếng Việt. teacher_comment: lời phê 1–2 câu cuối bài (một điểm mạnh + một điều cần cố gắng, giọng động viên).`
       : `NHIỆM VỤ: Chấm độc lập bài làm trên. Làm theo trình tự: (a) trước hết đọc và CHÉP LẠI toàn bộ bài làm từng ý thật chính xác vào student_work, (b) sau đó mới đối chiếu với đáp án/biểu điểm từng bước để cho điểm. Áp dụng đúng CÁCH CHẤM BẮT BUỘC. feedback: nhận xét tổng quan ngắn bằng tiếng Việt. teacher_comment: lời phê 1–2 câu cuối bài (một điểm mạnh + một điều cần cố gắng, giọng động viên).`)
-      + groupNote(subset) + ' Trả về JSON theo schema.',
+      + groupNote(subset) + noteReminder + ' Trả về JSON theo schema.',
   });
 
   const all = modelsOverride || gradingModels();
@@ -756,7 +759,7 @@ NHIỆM VỤ — ĐỐI CHIẾU VÀ CHỐT ĐIỂM CÁC Ý LỆCH${multi ? ' (l�
 1. comparison: với TỪNG ý lệch, mở lại đúng trang bài làm, đọc lại thật kỹ, đối chiếu biểu điểm và viết analysis: lần nào chấm SAI, VÌ SAO sai (đọc nhầm chữ/số, bỏ sót ý không làm, cho điểm ý học sinh không viết, áp sai biểu điểm, bỏ sót bước sai, trừ lỗi biểu điểm không có...), rồi final_points.
 2. Không "chia trung bình" cho êm — điểm chốt là điểm ĐÚNG theo bài làm thật, theo THỨ TỰ ƯU TIÊN (ghi chú giáo viên trước nhất) và nguyên tắc CHẤM THOÁNG, CÓ LỢI CHO HỌC SINH (mỗi lỗi / lỗi kéo theo chỉ trừ một lần, chữ mờ/sửa đè chọn cách hiểu có lợi nếu hợp lí, không đọc được thì đánh dấu illegible=true), và phải KHỚP với analysis.
 3. items: CHỈ trả về các ý lệch ở trên (đúng tên ý), với points = final_points, max_points là điểm gốc theo biểu điểm, group/kind/correct_answer/illegible đầy đủ, reason nêu rõ lý do, errors khoanh đúng chỗ sai (kèm fix ≤ 8 từ), page + box_2d chính xác. rubric_total = tổng điểm gốc của TẤT CẢ các ý trong phạm vi chấm; ghi rubric_note nếu tự chia điểm. page_order: thứ tự đúng của các trang (kèm illegible_pages, blank_pages nếu có).
-4. feedback: nhận xét tổng quan ngắn bằng tiếng Việt cho cả bài. teacher_comment: lời phê 1–2 câu cuối bài (một điểm mạnh + một điều cần cố gắng, giọng động viên).${groupNote(toReview)}
+4. feedback: nhận xét tổng quan ngắn bằng tiếng Việt cho cả bài. teacher_comment: lời phê 1–2 câu cuối bài (một điểm mạnh + một điều cần cố gắng, giọng động viên).${groupNote(toReview)}${noteReminder}
 Trả về JSON theo schema.`,
     };
     try {

@@ -4,8 +4,8 @@
 const assert = require('assert');
 const fs = require('fs'), os = require('os'), path = require('path');
 const gemini = require('../src/services/geminiClient');
-let replies = [], prompts = [];
-gemini.generateJsonMulti = async (reqs) => reqs.map((q) => { prompts.push(q.parts[0].text); return { status: 'fulfilled', value: { json: replies.shift(), model: 'gemini-test', usage: {} } }; });
+let replies = [], prompts = [], tasks = [];
+gemini.generateJsonMulti = async (reqs) => reqs.map((q) => { prompts.push(q.parts[0].text); tasks.push(q.parts.at(-1).text); return { status: 'fulfilled', value: { json: replies.shift(), model: 'gemini-test', usage: {} } }; });
 gemini.generateJson = async () => { throw new Error('không được gọi AI trong test'); };
 require('../src/services/claudeBudget').recordSubmissions = () => {};
 const { parseNotePoints, applyNotePoints } = require('../src/services/notePoints');
@@ -57,7 +57,7 @@ assert.deepStrictEqual(applyNotePoints(tn, new Map([['B1', 2]])), { items: tn, c
   fs.writeFileSync(img, c.toBuffer('image/jpeg', 80));
   const header = (ai) => ({ ...finalTotal({ cfg, det, ai, aiMax: 10, maxScore: 10 }), totalMax: 10, autoParts: [] });
   const grade = async (rs, gradingNote) => {
-    replies = rs; prompts = [];
+    replies = rs; prompts = []; tasks = [];
     const [r] = await gradeGroup({ answerFilePath: null, maxScore: 10, gradingNote, partsConfig: raw, scope: { multiple_choice: true, true_false: true, essay: true }, realtime: true }, [{ files: [img], header }]);
     if (!r.ok) throw r.error;
     return r;
@@ -79,10 +79,15 @@ assert.deepStrictEqual(applyNotePoints(tn, new Map([['B1', 2]])), { items: tn, c
   const other = dung(); other.find((x) => x.short === '4c').points = 0;
   r = await grade([res(dung()), res(other), res([I('4c', 0.5, 0.25)])], NOTE);
   check(r);
+  // Ghi chú đứng trước mọi khối khác và được nhắc lại ở cả lần 1, lần 2, lượt đối chiếu
+  assert.strictEqual(prompts.length, 3);
+  prompts.forEach((t) => assert.ok(t.indexOf(NOTE) > 0 && t.indexOf(NOTE) < t.indexOf('CHỈ CHẤM CÁC PHẦN SAU') && t.indexOf(NOTE) < t.indexOf('ĐÁP ÁN CÁC PHẦN KHÁCH QUAN')));
+  tasks.forEach((t) => assert.ok(t.includes(NOTE)));
   r.marks.review.comparison.forEach((x, i) => assert.strictEqual(x.final_points, r.marks.items[i].points));
   // 3) Không có ghi chú → giữ cách cũ
   r = await grade([res(dung()), res(dung())], '');
   assert.strictEqual(r.marks.review.total.raw_max, 10.25);
+  tasks.forEach((t) => assert.ok(!t.includes('NHẮC LẠI')));
   fs.unlinkSync(img);
   console.log('điểm từng bài theo ghi chú: tất cả test ĐẠT');
 })().catch((e) => { console.error(e); process.exit(1); });

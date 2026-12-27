@@ -562,8 +562,8 @@ function generateGeminiUrgent(models, parts, opts = {}, hooks = {}) {
   const startN = Math.max(1, Number(process.env.GEMINI_URGENT_START) || 2);
   const hedgeMs = Math.max(10, Number(process.env.GEMINI_URGENT_HEDGE_MS) || 20_000);
   const maxParallel = Math.max(1, Number(process.env.GEMINI_URGENT_PARALLEL) || 3);
-  const maxMs = Math.max(50, Number(process.env.GEMINI_URGENT_MAX_MS) || 150_000);
-  const globalMax = Math.max(1, Number(process.env.GEMINI_URGENT_GLOBAL) || 16);
+  const maxMs = Math.max(50, Number(process.env.GEMINI_URGENT_MAX_MS) || 90_000);
+  const globalMax = Math.max(1, Number(process.env.GEMINI_URGENT_GLOBAL) || 30);
   const maxAttempts = 12;
   const estTokens = pacer.estimateTokens(parts);
   const deadline = Date.now() + maxMs;

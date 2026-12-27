@@ -64,7 +64,20 @@ let running = 0; // số bài đang chấm cùng lúc
 // Thêm vào set CÙNG LÚC (đồng bộ) với câu UPDATE đặt 'grading' để không có khe hở bị coi nhầm là mồ côi.
 const active = new Set();
 const urgentIds = new Set(); // id bài hw cần chấm gấp (giáo viên bấm Chấm lại / Chấm ngay)
-function markUrgent(ids) { (Array.isArray(ids) ? ids : [ids]).forEach((id) => { const n = Number(id); if (n) urgentIds.add(n); }); }
+// Ghi cả vào DB: server khởi động lại (mỗi lần cập nhật web) thì startGradingWorker nạp lại
+function markUrgent(ids) {
+  const list = (Array.isArray(ids) ? ids : [ids]).map(Number).filter(Boolean);
+  const st = getDb().prepare('UPDATE submissions SET grading_urgent=1 WHERE id=?');
+  list.forEach((id) => { urgentIds.add(id); st.run(id); });
+}
+function clearUrgent(id) {
+  if (!urgentIds.delete(Number(id))) return;
+  getDb().prepare('UPDATE submissions SET grading_urgent=0 WHERE id=?').run(Number(id));
+}
+function loadUrgent(db) {
+  db.prepare("SELECT id FROM submissions WHERE grading_urgent=1 AND grading_status IN ('pending','grading','scheduled')").all().forEach((r) => urgentIds.add(r.id));
+  return urgentIds.size;
+}
 let quotaBlockedUntil = 0; // hết quota → tạm ngừng quét bài chờ cho tới thời điểm này
 
 // ── Ưu tiên ĐỘ CHÍNH XÁC: chỉ chấm bằng model chính xác nhất (preciseModels). Model đó quá tải / hết lượt →
@@ -579,7 +592,7 @@ function finalize(kind, K, sub, submissionId, ctx, aiResult) {
   if (zeroAll) feedback = zeroAll.feedback;
 
   deferredSince.delete(`${kind}:${submissionId}`);
-  if (kind === 'hw') urgentIds.delete(Number(submissionId));
+  if (kind === 'hw') clearUrgent(submissionId);
   removeGradedFiles(sub.graded_pages); // ảnh chấm của lần chấm trước (chấm lại) không còn dùng
   if (kind === 'hw') {
     db.prepare(`UPDATE ${K.table} SET score=?,raw_score=?,penalty_kind=?,feedback=?,grading_details=?,graded_pages=?,graded_at=?,graded_by_ai=?,handwriting_restore=NULL,grading_status='done' WHERE id=?`)
@@ -639,7 +652,7 @@ function handleFail(kind, K, sub, submissionId, err, { scheduled = false, fast =
   const status = attempts >= MAX_ATTEMPTS ? 'failed' : waitStatus;
   db.prepare(`UPDATE ${K.table} SET grading_status=? WHERE id=?`).run(status, submissionId);
   if (status === 'failed') {
-    if (kind === 'hw') urgentIds.delete(Number(submissionId));
+    if (kind === 'hw') clearUrgent(submissionId);
     console.error(`[grading-queue] ❌ Bài ${kind} #${submissionId} thất bại sau ${attempts} lần thử.`);
   }
   else if (scheduled) scheduledRetryAt = scheduledRetryAt || Date.now() + 10 * 60_000;
@@ -664,7 +677,7 @@ function precheck(K, kind, submissionId, force) {
     return { result: null };
   }
   if (!force && (sub.grading_attempts || 0) >= MAX_ATTEMPTS) {
-    if (kind === 'hw') urgentIds.delete(Number(submissionId));
+    if (kind === 'hw') clearUrgent(submissionId);
     db.prepare(`UPDATE ${K.table} SET grading_status='failed' WHERE id=?`).run(submissionId);
     return { result: null };
   }
@@ -956,7 +969,7 @@ function queueRegrade(submissionId) {
   if (!active.has(`hw:${sub.id}`)) {
     db.prepare("UPDATE submissions SET grading_status='scheduled', grading_attempts=0 WHERE id=?").run(submissionId);
   }
-  urgentIds.add(Number(sub.id));
+  markUrgent(sub.id);
   return queueSoon(sub.homework_id, 8_000, { realtime: true, urgent: true, reason: `giáo viên bấm chấm lại bài #${sub.homework_id}` });
 }
 const soonAt = (homeworkId) => { const e = soonRuns.get(Number(homeworkId)); return e ? e.at : null; };
@@ -1111,6 +1124,7 @@ function startGradingWorker() {
         .run(MAX_ATTEMPTS - 3, MAX_ATTEMPTS - 1).changes;
       if (n) console.warn(`[grading-queue] ♻️ ${n} bài ${K.table} kẹt "đang chấm" (gần hết lượt thử) → chấm lại`);
     });
+    loadUrgent(db); // bài gấp bị cắt ngang vẫn là bài gấp
     // Bài tập chấm gom: bài còn 'pending' / 'grading' (bị cắt ngang) → về 'scheduled' và chạy bù ngay 1 đợt, không bắt
     // chờ tới mốc chấm sau (tránh dồn hàng trăm bài qua các lần server khởi động lại)
     if (scheduleMode() === 'daily') {
@@ -1126,9 +1140,9 @@ function startGradingWorker() {
       }
       const waiting = db.prepare("SELECT COUNT(*) c FROM submissions WHERE grading_status='scheduled'").get().c;
       if (waiting) {
-        scheduledRetryAt = Date.now() + 60_000;
+        scheduledRetryAt = Date.now() + (urgentIds.size ? 5_000 : 60_000);
         scheduledRetryFast = true;
-        console.warn(`[grading-queue] ${waiting} bài tập đang chờ chấm → chạy bù 1 đợt sau 1 phút`);
+        console.warn(`[grading-queue] ${waiting} bài tập đang chờ chấm → chạy bù 1 đợt ngay sau khi khởi động`);
       }
     }
     sweepPending();
@@ -1147,4 +1161,4 @@ const gradeOne = (submissionId, opts) => gradeRecord('hw', submissionId, opts);
 // Chấm 1 bài làm thi thử
 const gradeMock = (attemptId, opts) => gradeRecord('mock', attemptId, opts);
 
-module.exports = { enqueue, rescoreAfterKeyEdit, gradeOne, gradeMock, startGradingWorker, runScheduledGrading, nextGradingAt, scheduleMode, queueRegrade, markUrgent, urgentGroupSize, soonAt, inCenterHours, dueToday, _scheduleTick: scheduleTick, splitEven, gradeDeadlines, byGradingPriority, _slots: { lastSlotAt, nextSlotAt } };
+module.exports = { enqueue, rescoreAfterKeyEdit, gradeOne, gradeMock, startGradingWorker, runScheduledGrading, nextGradingAt, scheduleMode, queueRegrade, markUrgent, clearUrgent, urgentGroupSize, _loadUrgent: loadUrgent, _urgentIds: urgentIds, soonAt, inCenterHours, dueToday, _scheduleTick: scheduleTick, splitEven, gradeDeadlines, byGradingPriority, _slots: { lastSlotAt, nextSlotAt } };

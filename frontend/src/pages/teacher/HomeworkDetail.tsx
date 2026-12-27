@@ -791,6 +791,13 @@ export default function HomeworkDetail() {
                           {s.graded_by_ai
                             ? <span title="AI chấm" style={{ color: '#6A1B9A', display: 'inline-flex' }}><Bot size={14} /></span>
                             : <span title="Giáo viên chấm" style={{ fontSize: '0.68rem', color: '#1565C0', fontWeight: 700 }}>GV</span>}
+                          {/* Đang chấm lại: vẫn hiện điểm cũ, báo rõ để giáo viên biết chưa phải điểm mới */}
+                          {['pending', 'grading', 'scheduled'].includes(s.grading_status) && (
+                            <span title="Điểm đang hiện là điểm cũ, sẽ tự cập nhật khi chấm xong" style={{ color: '#1565C0', fontSize: '0.76rem', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                              <Clock size={12} /> {s.grading_status === 'grading' ? 'Đang chấm lại...' : 'Chờ chấm lại'}
+                            </span>
+                          )}
+                          {s.grading_status === 'failed' && <span style={{ color: '#C62828', fontSize: '0.76rem' }}>Chấm lại lỗi — điểm cũ</span>}
                         </span>
                       ) : s.grading_status === 'scheduled' ? (
                         <span title="Chờ đợt chấm gom (tối 21h30 / trước hạn nộp / giáo viên bấm Chấm ngay)" style={{ color: '#6A1B9A', fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' }}>

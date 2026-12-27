@@ -485,6 +485,8 @@ function initSchema() {
   // Giáo viên xét bài "không tự viết tay": 'handwritten' | 'not_handwritten' | NULL (chưa xét) + bản cũ để đổi ý trả lại
   addCol('submissions', 'handwriting_verdict', 'TEXT');
   addCol('submissions', 'handwriting_restore', 'TEXT');
+  // Bài giáo viên bấm chấm lại / chấm ngay (gấp) — lưu DB để server khởi động lại giữa chừng vẫn chấm theo đường nhanh
+  addCol('submissions', 'grading_urgent', 'INTEGER DEFAULT 0');
   // Thi thử: các ô thông tin admin tự thêm (JSON [{ key, label, value }])
   addCol('mock_attempts', 'extra_info', 'TEXT');
   // Thi thử bằng tài khoản học sinh (đã đăng nhập): không phải điền thông tin, bài làm gắn với tài khoản.
