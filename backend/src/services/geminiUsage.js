@@ -4,7 +4,7 @@
 
 const crypto = require('crypto');
 
-const OUTCOMES = ['ok', 'quota_day', 'quota_minute', 'overloaded', 'timeout', 'bad_output', 'key_error', 'other'];
+const OUTCOMES = ['ok', 'quota_day', 'quota_minute', 'overloaded', 'timeout', 'bad_output', 'key_error', 'cancelled', 'other'];
 
 // Cùng cách băm với aiKeys.js để trang admin ghép được với danh sách key
 const keyId = (key) => crypto.createHash('sha256').update(String(key)).digest('hex').slice(0, 16);

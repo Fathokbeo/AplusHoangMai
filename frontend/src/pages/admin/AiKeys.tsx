@@ -17,12 +17,13 @@ type KeyRow = {
 };
 
 // Đếm MỌI lượt gọi Gemini (cả lượt lỗi — Google vẫn trừ lượt) theo ngày lượt (reset nửa đêm giờ Thái Bình Dương ≈ 15h VN)
-type Outcome = 'ok' | 'quota_day' | 'quota_minute' | 'overloaded' | 'timeout' | 'bad_output' | 'key_error' | 'other';
+type Outcome = 'ok' | 'quota_day' | 'quota_minute' | 'overloaded' | 'timeout' | 'bad_output' | 'key_error' | 'cancelled' | 'other';
 type UsageCounts = { calls: number } & Record<Outcome, number>;
 type Usage = { day: string; total: UsageCounts; models: Record<string, UsageCounts> };
 const ERROR_LABELS: [Outcome, string][] = [
   ['quota_day', 'hết lượt ngày'], ['quota_minute', 'chạm giới hạn/phút'], ['overloaded', 'quá tải'], ['timeout', 'quá giờ'],
-  ['bad_output', 'trả kết quả hỏng/cắt cụt'], ['key_error', 'key lỗi'], ['other', 'lỗi khác'],
+  ['bad_output', 'trả kết quả hỏng/cắt cụt'], ['key_error', 'key lỗi'],
+  ['cancelled', 'huỷ vì key khác trả lời trước'], ['other', 'lỗi khác'],
 ];
 const errorsOf = (c: UsageCounts) => (c.calls || 0) - (c.ok || 0);
 const errorDetail = (c: UsageCounts) => ERROR_LABELS.filter(([k]) => c[k] > 0).map(([k, l]) => `${l}: ${c[k]}`).join(', ');

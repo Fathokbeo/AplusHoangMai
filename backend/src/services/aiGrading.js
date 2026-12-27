@@ -5,6 +5,8 @@ const { generateJson, generateJsonMulti, isQuotaError } = require('./geminiClien
 const { withCacheBreak, isClaudeModel, processedImageSize, imageLimits } = require('./claudeClient');
 const claudeRoles = require('./claudeRoles');
 const { itemKey, keyGroup, dedupeItems, alignRuns } = require('./itemAlign');
+const { parseNotePoints, applyNotePoints } = require('./notePoints');
+const { partMax } = require('./homeworkScoring');
 const { preparePages, renderGradedPages, orientationPreview, textLineDirection } = require('./gradingPages');
 
 // ── Chọn model ───────────────────────────────────────────────────────────────────────
@@ -284,9 +286,10 @@ function claudePixelBoxesToNorm(raw, pages, model) {
 // Các ý AI liệt kê có tổng điểm tối đa đúng bằng thang phần AI chấm → đã đủ ý, không cần rubric_total
 const coversScale = (sumMax, maxScore) => maxScore > 0 && Math.abs(sumMax - maxScore) < 0.01;
 
-function normalizeResult(raw, maxScore, pageCount) {
+// notePlan: điểm từng bài theo ghi chú giáo viên (notePoints.parseNotePoints) — null thì theo điểm AI chia
+function normalizeResult(raw, maxScore, pageCount, notePlan = null) {
   const validPage = (p) => Number.isInteger(Number(p)) && Number(p) >= 1 && Number(p) <= pageCount;
-  const items = dedupeItems((Array.isArray(raw && raw.items) ? raw.items : [])
+  const { items, changed: noteAdjusted } = applyNotePoints(dedupeItems((Array.isArray(raw && raw.items) ? raw.items : [])
     .filter((it) => it && (it.question || it.short))
     .map((it) => {
       const max = round2(Math.max(0, Number(it.max_points) || 0));
@@ -343,7 +346,7 @@ function normalizeResult(raw, maxScore, pageCount) {
         it.errors = [{ page: it.page, box_2d: it.box_2d.slice(), note: shortReason(it.reason), fix: '', auto: true }];
       }
       return it;
-    }));
+    })), notePlan);
 
   const sumMax = round2(items.reduce((s, it) => s + it.max_points, 0));
   const sumPts = round2(items.reduce((s, it) => s + it.points, 0));
@@ -385,7 +388,7 @@ function normalizeResult(raw, maxScore, pageCount) {
   const blankPages = [...new Set((Array.isArray(raw && raw.blank_pages) ? raw.blank_pages : []).map(Number).filter(validPage))];
 
   return {
-    score, sumMax, sumPts, rubricTotal, items, page_order: order, page_order_given: orderGiven,
+    score, sumMax, sumPts, rubricTotal, items, note_adjusted: noteAdjusted, page_order: order, page_order_given: orderGiven,
     page_rotation: rotation, page_rotation_given: rawRot.length > 0,
     feedback: String((raw && raw.feedback) || '').slice(0, 1500),
     rubric_note: String((raw && raw.rubric_note) || '').trim().slice(0, 400),
@@ -459,7 +462,7 @@ const answerKeyTrimOn = () => (process.env.ANSWER_KEY_TRIM ? process.env.ANSWER_
 
 // Phạm vi AI cần chấm (scope do hàng đợi truyền vào) + các khối prompt phụ thuộc phạm vi. Bài cũ (không cfg) → chấm
 // toàn bộ kiểu tự luận. Dùng chung cho gradeGroup và việc chọn trang đáp án (answerKeyPages) để 2 bên khớp nhau.
-function gradingScope(cfg, scope = null, gradingNote = '') {
+function gradingScope(cfg, scope = null, gradingNote = '', notePlan = null) {
   const gradePart = (k) => {
     if (!cfg) return false;
     if (k === 'essay') return scope ? !!scope.essay : partEnabled(cfg, 'essay');
@@ -470,7 +473,7 @@ function gradingScope(cfg, scope = null, gradingNote = '') {
   const gradeEssay = cfg ? gradePart('essay') : true;
   const hasNote = !!(gradingNote && gradingNote.trim());
   const noteBlock = hasNote
-    ? `\nGHI CHÚ CHẤM CỦA GIÁO VIÊN (ƯU TIÊN CAO NHẤT):\n"""${gradingNote.trim()}"""\n`
+    ? `\nGHI CHÚ CHẤM CỦA GIÁO VIÊN (ƯU TIÊN CAO NHẤT):\n"""${gradingNote.trim()}"""\n${notePlan ? `ĐIỂM TỐI ĐA TỪNG BÀI TỰ LUẬN (bắt buộc, tổng các ý trong mỗi bài phải ĐÚNG BẰNG số này; "Câu" trong ghi chú là bài TỰ LUẬN, không phải câu trắc nghiệm cùng số): ${[...notePlan].map(([g, p]) => `Bài ${g.slice(1)} = ${p}đ`).join('; ')}. Đáp án chia khác thì chia lại các ý cho khớp.\n` : ''}`
     : '';
   const answerKeyBlock = gradeObjective
     ? `\nĐÁP ÁN CÁC PHẦN KHÁCH QUAN (key chính thức):\n${describeAnswerKey(cfg, objOnly)}\n`
@@ -500,9 +503,11 @@ function gradeGroup(common, students) {
 }
 
 async function gradeGroupInner(common, students) {
-  const { answerFilePath, maxScore = 10, gradingNote = '', partsConfig = null, scope = null, models: modelsOverride = null, realtime = false, lessons = [], hints = [] } = common;
+  const { answerFilePath, maxScore = 10, gradingNote = '', partsConfig = null, scope = null, models: modelsOverride = null, realtime = false, urgent = false, lessons = [], hints = [] } = common;
   const cfg = parsePartsConfig(partsConfig);
-  const { objOnly, gradeObjective, gradeEssay, hasNote, noteBlock, answerKeyBlock, scopeBlock } = gradingScope(cfg, scope, gradingNote);
+  // Bài tự luận nằm trong phạm vi chấm + ghi chú chia đủ điểm từng bài → ép đúng mức đó (AI hay tự chia lệch)
+  const notePlan = !cfg || (scope ? scope.essay : partEnabled(cfg, 'essay')) ? parseNotePoints(gradingNote, cfg ? partMax(cfg, 'essay') : maxScore) : null;
+  const { objOnly, gradeObjective, gradeEssay, hasNote, noteBlock, answerKeyBlock, scopeBlock } = gradingScope(cfg, scope, gradingNote, notePlan);
   const hasAnswerFile = !!answerFilePath && fs.existsSync(answerFilePath);
 
   // ── Chuẩn bị bài làm từng học sinh (lỗi riêng em nào thì chỉ em đó lỗi) ──────────────────
@@ -601,7 +606,7 @@ ${hasAnswerFile ? '\nTài liệu đính kèm ngay sau đây là FILE ĐÁP ÁN /
   let keyParts = null;
   // Chỉ cắt khi có chấm TỰ LUẬN (đáp án khách quan đã nằm sẵn trong answerKeyBlock dạng chữ)
   if (hasAnswerFile && gradeEssay && answerKeyTrimOn()) {
-    keyParts = await require('./answerKeyPages').answerKeyParts(answerFilePath, { contextText: `${scopeBlock}${answerKeyBlock}${noteBlock}`, generateJson, models: liteModels() });
+    keyParts = await require('./answerKeyPages').answerKeyParts(answerFilePath, { contextText: `${scopeBlock}${answerKeyBlock}${noteBlock}`, generateJson: urgent ? (m, p, o) => generateJson(m, p, { ...o, urgent: true }) : generateJson, models: liteModels() });
     if (keyParts && keyParts.meta) {
       console.log(`[AI grading] đáp án: gửi trang ${keyParts.meta.pages.join(',')} / ${keyParts.meta.total} trang`);
     }
@@ -650,9 +655,9 @@ ${hasAnswerFile ? '\nTài liệu đính kèm ngay sau đây là FILE ĐÁP ÁN /
 
   const all = modelsOverride || gradingModels();
   const usage = [];
-  const genOpts = { thinkingLevel: 'high', mediaResolution: 'MEDIA_RESOLUTION_HIGH', maxOutputTokens: multi ? 65536 : 32768 };
+  const genOpts = { thinkingLevel: 'high', mediaResolution: 'MEDIA_RESOLUTION_HIGH', maxOutputTokens: multi ? 65536 : 32768, ...(urgent ? { urgent: true } : {}) };
   // Batch (rẻ 50%) cho chấm nền; giáo viên bấm "chấm lại" đang chờ kết quả → gọi thường (realtime).
-  const useBatch = !realtime;
+  const useBatch = !realtime && !urgent;
   const gradeReq = (v, subset) => {
     const role = v === 1 ? 'grade1' : 'grade2';
     return {
@@ -662,12 +667,12 @@ ${hasAnswerFile ? '\nTài liệu đính kèm ngay sau đây là FILE ĐÁP ÁN /
     };
   };
   // JSON trả về → Map(idx học sinh → kết quả đã chuẩn hóa). Claude trả toạ độ PIXEL → đổi về 0–1000 trước.
-  const extract = (r, subset) => {
+  const extract = (r, subset, plan = notePlan) => {
     const out = new Map();
-    if (!multi) { out.set(subset[0].idx, { ...normalizeResult(claudePixelBoxesToNorm(r.json, subset[0].pages, r.model), maxScore, subset[0].N), model: r.model, raw: r.json }); return out; }
+    if (!multi) { out.set(subset[0].idx, { ...normalizeResult(claudePixelBoxesToNorm(r.json, subset[0].pages, r.model), maxScore, subset[0].N, plan), model: r.model, raw: r.json }); return out; }
     (Array.isArray(r.json && r.json.students) ? r.json.students : []).forEach((x) => {
       const s = subset.find((y) => y.idx === Number(x && x.student));
-      if (s && !out.has(s.idx)) out.set(s.idx, { ...normalizeResult(claudePixelBoxesToNorm(x, s.pages, r.model), maxScore, s.N), model: r.model, raw: x });
+      if (s && !out.has(s.idx)) out.set(s.idx, { ...normalizeResult(claudePixelBoxesToNorm(x, s.pages, r.model), maxScore, s.N, plan), model: r.model, raw: x });
     });
     return out;
   };
@@ -763,7 +768,7 @@ Trả về JSON theo schema.`,
       if (rv.status !== 'fulfilled') throw rv.reason;
       const r = rv.value;
       usage.push({ step: 'review', model: r.model, usage: r.usage, students: toReview.length, who: toReview.map((x) => x.idx) });
-      const reviewed = extract(r, toReview);
+      const reviewed = extract(r, toReview, null); // chỉ có các ý lệch → chưa ép điểm bài ở đây, ép sau khi ghép đủ ý
       toReview.forEach((s) => {
         const p = per.get(s.idx);
         const rvw = reviewed.get(s.idx);
@@ -790,13 +795,13 @@ Trả về JSON theo schema.`,
           header_boxes: rvw.header_boxes || p.r1.header_boxes,
           items: merged,
           feedback: rvw.feedback || p.r1.feedback,
-        }, maxScore, s.N);
+        }, maxScore, s.N, notePlan);
         const comps = Array.isArray(rvw.raw && rvw.raw.comparison) ? rvw.raw.comparison : [];
         const cr = new Map(comps.map((c) => [itemKey({ question: c.question }), c]));
         p.comparison.forEach((c, i) => {
           const it = merged[i];
           const fromAi = cr.get(itemKey({ question: c.question })) || cr.get(c.key);
-          c.final_points = it.points;
+          c.final_points = p.final.items.length === merged.length ? p.final.items[i].points : it.points;
           if (fromAi && fromAi.analysis) c.analysis = String(fromAi.analysis).slice(0, 600);
         });
       });
@@ -891,8 +896,10 @@ Trả về JSON theo schema.`,
       if (final.illegible_pages.length) illegParts.push(`trang ${final.illegible_pages.join(', ')}`);
       notes.push(`Có phần không đọc được (? ở ${illegParts.join('/')}) — giáo viên xem lại.`);
     }
+    const adjusted = [...new Map([r1, r2, final].flatMap((r) => (r && r.note_adjusted) || []).map((a) => [a.group, a])).values()];
+    if (adjusted.length) notes.push(`AI chia điểm khác ghi chú giáo viên (${adjusted.map((a) => `Bài ${a.group.slice(1)}: ${a.from}đ → ${a.to}đ`).join(', ')}) — hệ thống đã chỉnh về đúng ghi chú.`);
     if (sumMismatch) notes.push(`Cộng điểm theo nhóm (${sumByGroup}) lệch tổng điểm (${final.sumPts}) — giáo viên xem lại.`);
-    const needsTeacher = spread == null || spread > 1 || reviewFailed || missingItems || extraItems || usedFallback || hasIllegible || sumMismatch
+    const needsTeacher = spread == null || spread > 1 || reviewFailed || missingItems || extraItems || usedFallback || hasIllegible || sumMismatch || adjusted.length > 0
       || notHandwritten || notHandwrittenSuspect;
     const review = {
       run1: r1 ? { score: t1, model: r1.model } : null,
@@ -1026,9 +1033,9 @@ async function verifyPageRotation(pages, final, runs) {
 
 // Chấm 1 bài (giáo viên bấm "chấm lại", bài thi thử...): nhóm 1 học sinh.
 async function gradeSubmission(answerFilePath, submissionFilePaths, maxScore = 10, gradingNote = '', opts = {}) {
-  const { partsConfig = null, scope = null, studentAnswers = null, annotatePrefix = null, models = null, realtime = false, lessons = [], hints = [], header = null, trustHandwriting = false } = opts;
+  const { partsConfig = null, scope = null, studentAnswers = null, annotatePrefix = null, models = null, realtime = false, urgent = false, lessons = [], hints = [], header = null, trustHandwriting = false } = opts;
   const [r] = await gradeGroup(
-    { answerFilePath, maxScore, gradingNote, partsConfig, scope, models, realtime, lessons, hints },
+    { answerFilePath, maxScore, gradingNote, partsConfig, scope, models, realtime, urgent, lessons, hints },
     [{ files: submissionFilePaths, studentAnswers, annotatePrefix, header, trustHandwriting }],
   );
   if (!r.ok) throw r.error;

@@ -20,7 +20,7 @@ assert.strictEqual(gu.classify(E('gemini-3.6-flash: AI không trả về JSON h�
 assert.strictEqual(gu.classify(E('API key not valid', { status: 400 })), 'key_error');
 assert.strictEqual(gu.classify(E('forbidden', { status: 403 })), 'key_error');
 assert.strictEqual(gu.classify(E('500 INTERNAL', { status: 500 })), 'other');
-assert.deepStrictEqual(gu.OUTCOMES, ['ok', 'quota_day', 'quota_minute', 'overloaded', 'timeout', 'bad_output', 'key_error', 'other']);
+assert.deepStrictEqual(gu.OUTCOMES, ['ok', 'quota_day', 'quota_minute', 'overloaded', 'timeout', 'bad_output', 'key_error', 'cancelled', 'other']);
 console.log('  ✓ classify');
 
 // ── quotaDay: ngày lượt của Google (reset lúc nửa đêm giờ Thái Bình Dương ≈ 15h VN) ──────────────
@@ -50,11 +50,11 @@ assert.strictEqual(gu.keyId(KA).length, 16);
 
 const s = gu.stats('2026-12-16');
 assert.strictEqual(s.day, '2026-12-16');
-assert.deepStrictEqual(s.total, { calls: 5, ok: 2, quota_day: 1, quota_minute: 0, overloaded: 1, timeout: 0, bad_output: 1, key_error: 0, other: 0 });
+assert.deepStrictEqual(s.total, { calls: 5, ok: 2, quota_day: 1, quota_minute: 0, overloaded: 1, timeout: 0, bad_output: 1, key_error: 0, cancelled: 0, other: 0 });
 const a = s.keys[gu.keyId(KA)];
 assert.strictEqual(a.calls, 4);
 assert.strictEqual(a.ok, 2);
-assert.deepStrictEqual(a.models['gemini-4-hydrogen'], { calls: 3, ok: 2, quota_day: 0, quota_minute: 0, overloaded: 0, timeout: 0, bad_output: 1, key_error: 0, other: 0 });
+assert.deepStrictEqual(a.models['gemini-4-hydrogen'], { calls: 3, ok: 2, quota_day: 0, quota_minute: 0, overloaded: 0, timeout: 0, bad_output: 1, key_error: 0, cancelled: 0, other: 0 });
 assert.strictEqual(a.models['gemini-3.8-flash'].quota_day, 1);
 assert.strictEqual(s.keys[gu.keyId(KB)].calls, 1);
 // theo model trên mọi key

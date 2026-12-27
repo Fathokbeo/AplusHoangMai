@@ -8,9 +8,21 @@ const OVERLOAD_RETRY_MS = 10 * 60_000; // mọi model đều quá tải → hẹ
 
 // POST JSON bằng module https (KHÔNG dùng fetch: fetch của Node tự ngắt sau 300s chờ phản hồi, trong khi
 // model có suy luận chấm bài nhiều trang lúc máy chủ Google đông có thể lâu hơn).
-function postJson(url, key, payload, timeoutMs) {
+function postJson(url, key, payload, timeoutMs, signal) {
   const https = require('https');
   return new Promise((resolve, reject) => {
+    if (signal && signal.aborted) {
+      const e = new Error('cancelled');
+      e.cancelled = true;
+      return reject(e);
+    }
+    let settled = false;
+    const finish = (fn, val) => {
+      if (settled) return;
+      settled = true;
+      if (signal) signal.removeEventListener('abort', onAbort);
+      fn(val);
+    };
     const req = https.request(url, {
       method: 'POST',
       headers: { 'content-type': 'application/json', 'x-goog-api-key': key, 'content-length': Buffer.byteLength(payload) },
@@ -20,12 +32,14 @@ function postJson(url, key, payload, timeoutMs) {
       res.on('end', () => {
         let body = {};
         try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { body = {}; }
-        resolve({ ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, body });
+        finish(resolve, { ok: res.statusCode >= 200 && res.statusCode < 300, status: res.statusCode, body });
       });
-      res.on('error', reject);
+      res.on('error', (e) => finish(reject, e));
     });
+    const onAbort = () => req.destroy(Object.assign(new Error('cancelled'), { cancelled: true }));
+    if (signal) signal.addEventListener('abort', onAbort, { once: true });
     req.setTimeout(timeoutMs, () => req.destroy(new Error('timeout')));
-    req.on('error', reject);
+    req.on('error', (e) => finish(reject, e));
     req.end(payload);
   });
 }
@@ -151,12 +165,23 @@ async function generateOnce(model, parts, opts = {}, key = null) {
   const k = key || (geminiKeys()[0] || {}).key;
   if (!k) throw new Error('Chưa có API key Gemini nào (thêm ở trang Admin → AI chấm bài, hoặc GEMINI_API_KEY)');
   await memoryGate();
+  if (opts.signal && opts.signal.aborted) {
+    const err = new Error(`${model}: cancelled`);
+    err.cancelled = true;
+    throw err;
+  }
   let res;
   try {
     // Gửi dạng Buffer (UTF-8) — không giữ thêm bản chuỗi trong lúc upload chậm
     const body = Buffer.from(JSON.stringify(buildRequest(model, parts, opts)), 'utf8');
-    res = await postJson(`${API}/${model}:generateContent`, k, body, opts.timeoutMs || REQUEST_TIMEOUT_MS);
+    res = await postJson(`${API}/${model}:generateContent`, k, body, opts.timeoutMs || REQUEST_TIMEOUT_MS, opts.signal);
   } catch (e) {
+    if ((opts.signal && opts.signal.aborted) || e.cancelled || e.message === 'cancelled') {
+      const err = new Error(`${model}: cancelled`);
+      err.cancelled = true;
+      countCall(k, model, 'cancelled');
+      throw err;
+    }
     const err = new Error(`${model}: ${e.message}`);
     err.retryable = true;
     countCall(k, model, err);
@@ -206,6 +231,32 @@ function claimModel(model) {
   return until;
 }
 
+// Gộp lỗi khi cả Gemini và Claude đều thất bại
+function mergeAiErrors(gErr, cErr) {
+  if (!gErr) return cErr;
+  // Cả hai đều hết lượt/quá tải → hẹn lại theo bên nào có lại sớm hơn
+  const ta = gErr.retryAt, tb = cErr.retryAt;
+  cErr.retryAt = ta && tb ? Math.min(ta, tb) : (ta || tb || null);
+  const temporary = (e) => e.quota || e.overloaded || isQuotaError(e);
+  cErr.quota = !!(gErr.quota && cErr.quota);
+  cErr.overloaded = !cErr.quota && temporary(gErr) && temporary(cErr);
+  return cErr;
+}
+
+// Chuẩn hoá lỗi cuối khi hết cách ở Gemini (dùng chung cho generateGemini và generateGeminiUrgent)
+function finishGeminiError(models, lastErr) {
+  const err = lastErr || new Error(models.some(modelOverloaded) ? '503 UNAVAILABLE: mọi model đang quá tải' : 'Không có model/key nào để gọi');
+  if (isQuotaError(err) || models.every((m) => !keys.keysFor(m).length)) {
+    err.quota = true;
+    err.retryAt = keys.nextAvailableAt(models);
+  } else if (/503|overloaded|UNAVAILABLE|high demand|timeout/i.test(String(err.message))) {
+    // Mọi model trong danh sách đang quá tải (lỗi tạm của Google) → hàng đợi hẹn chấm lại sau, không tính lần thử
+    err.overloaded = true;
+    err.retryAt = Date.now() + OVERLOAD_RETRY_MS;
+  }
+  return err;
+}
+
 // ── Điểm vào chung: Gemini trước (miễn phí / rẻ), Claude là ƯU TIÊN CUỐI ─────────────────────────────
 // models có thể lẫn cả "gemini-..." lẫn "claude-...". Chỉ khi Gemini không chấm được (mọi key hết lượt quá 90 giây,
 // hoặc mọi model quá tải quá lâu) mới gọi Claude — giới hạn/phút của Gemini hồi nhanh nên chờ ngắn rẻ hơn trả credit.
@@ -215,6 +266,62 @@ async function generateJson(models, parts, opts = {}) {
   const useGemini = gModels.length > 0 && keys.hasProvider('gemini');
   const useClaude = claudeModels.length > 0 && keys.hasProvider('claude');
   if (!useGemini && !useClaude) throw new Error('Chưa có API key AI nào (thêm key Gemini hoặc Claude ở trang Admin → AI chấm bài, hoặc GEMINI_API_KEY)');
+  if (opts.urgent) {
+    const claudeOpts = { ...opts, claudeBatch: false };
+    if (!useGemini) return generateClaude(claudeModels, parts, claudeOpts);
+    if (!useClaude) return generateGeminiUrgent(gModels, parts, { ...opts, claudeBackup: false });
+    const gAbort = new AbortController();
+    let claudePromise = null;
+    return new Promise((resolve, reject) => {
+      let done = false;
+      let gDone = false, gErr = null;
+      let cDone = false, cErr = null;
+      const tryBothFailed = () => {
+        if (!done && gDone && cDone) { done = true; reject(mergeAiErrors(gErr, cErr)); }
+      };
+      const startClaude = () => {
+        if (claudePromise) return;
+        claudePromise = generateClaude(claudeModels, parts, claudeOpts);
+        claudePromise.then((r) => {
+          if (done) return;
+          done = true;
+          gAbort.abort();
+          resolve(r);
+        }, (err) => {
+          cDone = true;
+          cErr = err;
+          tryBothFailed();
+        });
+      };
+      generateGeminiUrgent(gModels, parts, { ...opts, claudeBackup: true }, {
+        signal: gAbort.signal,
+        onSoftTimeout: () => {
+          if (done) return;
+          console.warn('[ai] Gemini gấp quá hạn chờ → gọi Claude song song');
+          startClaude();
+        },
+      }).then((r) => {
+        if (done) return;
+        done = true;
+        resolve(r);
+      }, (err) => {
+        gDone = true;
+        gErr = err;
+        if (done) return;
+        if (!claudePromise) {
+          if (!(err.quota || err.overloaded || isRetryableModelError(err) || isKeyError(err))) {
+            done = true;
+            reject(err);
+            return;
+          }
+          console.warn(`[ai] Gemini gấp không chấm được (${String(err.message).replace(/\s+/g, ' ').slice(0, 120)}) → dùng Claude ngay`);
+          startClaude();
+        } else {
+          tryBothFailed();
+        }
+      });
+    });
+  }
   let gErr = null;
   if (useGemini) {
     try {
@@ -229,15 +336,7 @@ async function generateJson(models, parts, opts = {}) {
   try {
     return await generateClaude(claudeModels, parts, opts);
   } catch (cErr) {
-    if (gErr) {
-      // Cả hai đều hết lượt/quá tải → hẹn lại theo bên nào có lại sớm hơn
-      const ta = gErr.retryAt, tb = cErr.retryAt;
-      cErr.retryAt = ta && tb ? Math.min(ta, tb) : (ta || tb || null);
-      const temporary = (e) => e.quota || e.overloaded || isQuotaError(e);
-      cErr.quota = !!(gErr.quota && cErr.quota);
-      cErr.overloaded = !cErr.quota && temporary(gErr) && temporary(cErr);
-    }
-    throw cErr;
+    throw mergeAiErrors(gErr, cErr);
   }
 }
 
@@ -452,16 +551,218 @@ async function generateGemini(models, parts, opts = {}) {
       await new Promise((res) => setTimeout(res, wait + 500));
     }
   }
-  const err = lastErr || new Error(models.some(modelOverloaded) ? '503 UNAVAILABLE: mọi model đang quá tải' : 'Không có model/key nào để gọi');
-  if (isQuotaError(err) || models.every((m) => !keys.keysFor(m).length)) {
-    err.quota = true;
-    err.retryAt = keys.nextAvailableAt(models);
-  } else if (/503|overloaded|UNAVAILABLE|high demand|timeout/i.test(String(err.message))) {
-    // Mọi model trong danh sách đang quá tải (lỗi tạm của Google) → hàng đợi hẹn chấm lại sau, không tính lần thử
-    err.overloaded = true;
-    err.retryAt = Date.now() + OVERLOAD_RETRY_MS;
-  }
-  throw err;
+  throw finishGeminiError(models, lastErr);
+}
+
+// Đua nhiều lượt Gemini cho yêu cầu GẤP: mở nhiều key/model song song, lỗi thì mở thay ngay, có kết quả đầu tiên
+// thì huỷ các lượt còn lại. Toàn tiến trình giới hạn GEMINI_URGENT_GLOBAL lượt gấp cùng lúc.
+let urgentGlobalActive = 0;
+function generateGeminiUrgent(models, parts, opts = {}, hooks = {}) {
+  if (!geminiKeys().length) return Promise.reject(new Error('Chưa có API key Gemini nào (thêm ở trang Admin → AI chấm bài, hoặc GEMINI_API_KEY)'));
+  const startN = Math.max(1, Number(process.env.GEMINI_URGENT_START) || 2);
+  const hedgeMs = Math.max(10, Number(process.env.GEMINI_URGENT_HEDGE_MS) || 20_000);
+  const maxParallel = Math.max(1, Number(process.env.GEMINI_URGENT_PARALLEL) || 3);
+  const maxMs = Math.max(50, Number(process.env.GEMINI_URGENT_MAX_MS) || 150_000);
+  const globalMax = Math.max(1, Number(process.env.GEMINI_URGENT_GLOBAL) || 16);
+  const maxAttempts = 12;
+  const estTokens = pacer.estimateTokens(parts);
+  const deadline = Date.now() + maxMs;
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let stoppedSpawning = false;
+    let totalStarted = 0;
+    let lastErr = null;
+    const inFlight = new Set(); // Set<AbortController>
+    const modelCount = new Map();
+    const brokenModels = new Set();
+    const usedKeys = new Set();
+    let maxTimer = null, hedgeTimer = null, busyTimer = null;
+
+    const clearHedge = () => { if (hedgeTimer) { clearTimeout(hedgeTimer); hedgeTimer = null; } };
+    const clearBusy = () => { if (busyTimer) { clearTimeout(busyTimer); busyTimer = null; } };
+    const cleanup = (abortAll = true) => {
+      if (maxTimer) { clearTimeout(maxTimer); maxTimer = null; }
+      clearHedge();
+      clearBusy();
+      if (hooks && hooks.signal) hooks.signal.removeEventListener('abort', onExtAbort);
+      if (abortAll) inFlight.forEach((ac) => ac.abort());
+    };
+    const onExtAbort = () => {
+      if (settled) return;
+      settled = true;
+      cleanup(true);
+      const e = new Error('cancelled');
+      e.cancelled = true;
+      reject(e);
+    };
+    if (hooks && hooks.signal) {
+      if (hooks.signal.aborted) { onExtAbort(); return; }
+      hooks.signal.addEventListener('abort', onExtAbort, { once: true });
+    }
+
+    const capNow = () => (urgentGlobalActive >= globalMax ? 1 : maxParallel);
+
+    const pickKey = (m, state) => {
+      const list = keys.keysFor(m);
+      const ordered = [...list.filter((k) => !usedKeys.has(k)), ...list.filter((k) => usedKeys.has(k))];
+      for (const key of ordered) {
+        if (!keys.usableNow(key, m)) continue;
+        if (keys.busy(key, m) || pacer.waitMs(key, m, estTokens) > 0) { state.sawBusy = true; continue; }
+        return key;
+      }
+      return null;
+    };
+
+    const pickPair = () => {
+      const state = { sawBusy: false };
+      const candidates = models.filter((m) => !brokenModels.has(m));
+      const normal = candidates.filter((m) => !modelOverloaded(m))
+        .sort((a, b) => (modelCount.get(a) || 0) - (modelCount.get(b) || 0));
+      for (const m of normal) {
+        const key = pickKey(m, state);
+        if (key) return { model: m, key, sawBusy: state.sawBusy };
+      }
+      // Hết model không quá tải mà không còn lượt nào đang chạy → thử mỗi model chưa thử 1 lần dù đang đánh dấu quá tải
+      if (inFlight.size === 0) {
+        const untried = candidates.filter((m) => modelOverloaded(m) && (modelCount.get(m) || 0) === 0);
+        for (const m of untried) {
+          const key = pickKey(m, state);
+          if (key) return { model: m, key, sawBusy: state.sawBusy };
+        }
+      }
+      return { model: null, key: null, sawBusy: state.sawBusy };
+    };
+
+    const scheduleHedge = () => {
+      if (settled || stoppedSpawning || hedgeTimer || totalStarted >= maxAttempts) return;
+      if (inFlight.size >= capNow()) return;
+      hedgeTimer = setTimeout(() => {
+        hedgeTimer = null;
+        if (settled || stoppedSpawning) return;
+        if (inFlight.size < capNow() && totalStarted < maxAttempts) {
+          const p = pickPair();
+          if (p.model) launchAttempt(p.model, p.key);
+        }
+        scheduleHedge();
+      }, hedgeMs);
+    };
+
+    // Hết cách. Chưa có lỗi nào từ Google = chỉ do mọi key đang bận / chạm nhịp phút → lỗi TẠM (sang Claude / hẹn lại sớm)
+    const giveUp = () => {
+      settled = true;
+      cleanup(true);
+      const err = finishGeminiError(models, lastErr);
+      if (!lastErr && !err.quota && !err.overloaded) { err.overloaded = true; err.retryAt = Date.now() + 60_000; }
+      reject(err);
+    };
+
+    const checkExhausted = (sawBusy) => {
+      if (settled || inFlight.size > 0) return;
+      if (sawBusy && !stoppedSpawning && !opts.claudeBackup && Date.now() < deadline) {
+        if (!busyTimer) {
+          busyTimer = setTimeout(() => {
+            busyTimer = null;
+            if (!settled) pump(1);
+          }, Math.min(3000, Math.max(50, deadline - Date.now())));
+        }
+        return;
+      }
+      giveUp();
+    };
+
+    const launchAttempt = (model, key) => {
+      modelCount.set(model, (modelCount.get(model) || 0) + 1);
+      usedKeys.add(key);
+      keys.acquire(key, model);
+      urgentGlobalActive += 1;
+      totalStarted += 1;
+      const ac = new AbortController();
+      inFlight.add(ac);
+      const t0 = Date.now();
+
+      (async () => {
+        try {
+          const gap = pacer.nextSlot(model);
+          if (gap > 0) {
+            await new Promise((res) => {
+              const t = setTimeout(res, gap);
+              ac.signal.addEventListener('abort', () => { clearTimeout(t); res(); }, { once: true });
+            });
+          }
+          if (settled || ac.signal.aborted) return;
+          const ticket = pacer.start(key, model, estTokens);
+          const sentAt = Date.now();
+          const r = await generateOnce(model, parts, { ...opts, signal: ac.signal }, key);
+          if (sentAt > (overloadedAt.get(model) || 0)) overloadedUntil.delete(model);
+          pacer.finish(ticket, r.usage && r.usage.promptTokenCount);
+          keys.markOk(key);
+          if (settled) return;
+          settled = true;
+          inFlight.delete(ac);
+          cleanup(true);
+          if (process.env.GRADING_DEBUG) console.log(`[gemini] (gấp) ${model} [${keys.mask(key)}] OK ${Math.round((Date.now() - t0) / 1000)}s`);
+          resolve({ ...r, key: keys.mask(key) });
+        } catch (err) {
+          if (settled || err.cancelled || ac.signal.aborted) return;
+          lastErr = err;
+          if (err.status === 429 || isQuotaError(err)) {
+            pacer.learn(key, model, err);
+            keys.markLimited(key, model, err.retryDelaySec, err.message);
+            console.warn(`[gemini] (gấp) ${model} [${keys.mask(key)}] hết lượt → đổi key`);
+          } else if (isKeyError(err)) {
+            keys.markBad(key, err.message);
+            console.warn(`[gemini] (gấp) key ${keys.mask(key)} lỗi → bỏ key 1 giờ`);
+          } else if (!isRetryableModelError(err)) {
+            settled = true;
+            inFlight.delete(ac);
+            cleanup(true);
+            reject(err);
+            return;
+          } else if (/503|overloaded|UNAVAILABLE|high demand/i.test(String(err.message))) {
+            overloadedAt.set(model, Date.now());
+            overloadedUntil.set(model, Date.now() + OVERLOAD_COOLDOWN_MS());
+            brokenModels.add(model);
+            console.warn(`[gemini] (gấp) ${model} quá tải → đổi model`);
+          } else {
+            brokenModels.add(model);
+            console.warn(`[gemini] (gấp) ${model} lỗi (${String(err.message).slice(0, 120)}) → đổi model`);
+          }
+        } finally {
+          inFlight.delete(ac);
+          urgentGlobalActive = Math.max(0, urgentGlobalActive - 1);
+          keys.release(key, model);
+          if (!settled) pump(1);
+        }
+      })();
+    };
+
+    const pump = (want = 1) => {
+      if (settled) return;
+      let sawBusy = false;
+      for (let i = 0; i < want; i++) {
+        if (stoppedSpawning || totalStarted >= maxAttempts || inFlight.size >= capNow()) break;
+        const p = pickPair();
+        if (p.sawBusy) sawBusy = true;
+        if (!p.model) break;
+        launchAttempt(p.model, p.key);
+      }
+      if (inFlight.size > 0) scheduleHedge();
+      else checkExhausted(sawBusy);
+    };
+
+    maxTimer = setTimeout(() => {
+      maxTimer = null;
+      if (settled) return;
+      stoppedSpawning = true;
+      clearHedge();
+      clearBusy();
+      if (inFlight.size === 0) { giveUp(); return; }
+      if (hooks && typeof hooks.onSoftTimeout === 'function') hooks.onSoftTimeout();
+    }, maxMs);
+
+    pump(startN);
+  });
 }
 
 // ── BATCH MODE (giảm 50% giá) ─────────────────────────────────────────────────────────────
@@ -610,4 +911,4 @@ function claudeBatchActive() {
   }
 }
 
-module.exports = { generateJson, generateJsonMulti, generateGemini, claudeSpendToday, claudeBatchActive, generateOnce, isRetryableModelError, isQuotaError, isKeyError, batchEnabled, apiGet };
+module.exports = { generateJson, generateJsonMulti, generateGemini, generateGeminiUrgent, claudeSpendToday, claudeBatchActive, generateOnce, isRetryableModelError, isQuotaError, isKeyError, batchEnabled, apiGet };

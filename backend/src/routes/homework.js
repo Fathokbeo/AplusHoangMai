@@ -5,7 +5,7 @@ const fs = require('fs');
 const { getDb } = require('../db/database');
 const { authMiddleware, requireRole } = require('../middleware/auth');
 const { uploadHomework, uploadSubmission } = require('../middleware/upload');
-const { enqueue, runScheduledGrading, nextGradingAt, scheduleMode, queueRegrade, soonAt, rescoreAfterKeyEdit } = require('../services/gradingQueue');
+const { enqueue, runScheduledGrading, nextGradingAt, scheduleMode, queueRegrade, markUrgent, soonAt, rescoreAfterKeyEdit } = require('../services/gradingQueue');
 const { needsAiGrading, stripAnswers, stripHsaAnswers, parsePartsConfig, partEnabled } = require('../services/homeworkParts');
 const { computeMaxScore } = require('../services/homeworkScoring');
 const { compareVietnameseName } = require('../services/vietnameseName');
@@ -698,11 +698,13 @@ router.post('/homework/:id/grade-now', requireRole('teacher', 'admin'), (req, re
   const db = getDb();
   const hw = db.prepare("SELECT h.id FROM homework h JOIN classes c ON h.class_id=c.id WHERE h.id=? AND (c.teacher_id=? OR ?='admin')").get(req.params.id, req.user.id, req.user.role);
   if (!hw) return res.status(404).json({ message: 'Không tìm thấy bài tập' });
-  const count = db.prepare("SELECT COUNT(*) c FROM submissions WHERE homework_id=? AND grading_status='scheduled'").get(hw.id).c;
+  const ids = db.prepare("SELECT id FROM submissions WHERE homework_id=? AND grading_status='scheduled'").all(hw.id).map((r) => r.id);
+  const count = ids.length;
   if (!count) return res.json({ count: 0, message: 'Không có bài nào đang chờ chấm' });
+  markUrgent(ids);
   // Chạy nền — có thể mất vài phút; giao diện tự làm mới để cập nhật điểm
-  runScheduledGrading({ homeworkId: hw.id, reason: 'giáo viên bấm Chấm ngay' })
-    .then((r) => { if (r && r.skipped) setTimeout(() => runScheduledGrading({ homeworkId: hw.id, reason: 'giáo viên bấm Chấm ngay' }).catch(() => {}), 60_000); })
+  runScheduledGrading({ homeworkId: hw.id, reason: 'giáo viên bấm Chấm ngay', realtime: true, urgent: true })
+    .then((r) => { if (r && r.skipped) setTimeout(() => runScheduledGrading({ homeworkId: hw.id, reason: 'giáo viên bấm Chấm ngay', realtime: true, urgent: true }).catch(() => {}), 60_000); })
     .catch((e) => console.error('[grade-now]', e.message));
   res.json({ count, message: `Đang chấm ${count} bài — điểm sẽ cập nhật trong vài phút` });
 });
