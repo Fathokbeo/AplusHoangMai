@@ -46,11 +46,11 @@ function claudeModelsFor(role) {
   return m ? [m] : [];
 }
 const claudeModels = () => claudeModelsFor('grade1');
-// Lượt 2 của Gemini ưu tiên một model mạnh KHÁC lượt 1 (mặc định gemini-3.8-flash): đỡ tốn lượt gemini-helium và
+// Lượt 2 của Gemini ưu tiên model mạnh KHÁC lượt 1: Hydrogen trước, rồi Helium (27/12/2026 thầy yêu cầu hai model này luôn đứng đầu);
 // hai model khác nhau dễ bắt chỗ đọc nhầm của nhau hơn. Lượt 1 + đối chiếu vẫn Helium trước, rồi Hydrogen. Ghi đè GEMINI_PASS2_MODEL
 // (off = như lượt 1). Chỉ đổi thứ tự trong danh sách sẵn có → không bao giờ thêm bản Lite / model bị cấm.
 function pass2First(models) {
-  const want = String(process.env.GEMINI_PASS2_MODEL || 'gemini-3.8-flash').trim();
+  const want = String(process.env.GEMINI_PASS2_MODEL || 'gemini-4-hydrogen').trim();
   if (!want || /^(off|0|none)$/i.test(want) || !models.includes(want)) return models;
   return [want, ...models.filter((m) => m !== want)];
 }

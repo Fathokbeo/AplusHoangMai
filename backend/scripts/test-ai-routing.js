@@ -42,10 +42,9 @@ cc.generateClaude = async (model, parts, opts, key) => {
   // 2) Danh sách model: Claude đứng CUỐI (mặc định grade1 = claude-sonnet-5-6)
   const { strongModels, gradingModels } = aiGrading;
   const sm = strongModels();
-  // Lượt 2 Gemini ưu tiên gemini-3.8-flash; lượt 1 / đối chiếu giữ Helium đầu, Hydrogen kế tiếp; Claude vẫn đứng cuối
+  // Lượt 2 Gemini: Hydrogen rồi Helium; lượt 1 / đối chiếu giữ Helium đầu, Hydrogen kế tiếp; Claude vẫn đứng cuối
   const p2 = aiGrading.withRole(sm, 'grade2');
-  assert.strictEqual(p2[0], 'gemini-3.8-flash');
-  assert.deepStrictEqual(p2.slice(1, 3), ['gemini-helium', 'gemini-4-hydrogen']);
+  assert.deepStrictEqual(p2.slice(0, 2), ['gemini-4-hydrogen', 'gemini-helium']);
   assert.strictEqual(p2.length, sm.length);
   assert.strictEqual(p2[p2.length - 1], 'claude-haiku-5-5');
   assert.strictEqual(aiGrading.withRole(sm, 'grade1')[0], 'gemini-helium');
