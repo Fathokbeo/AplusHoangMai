@@ -306,7 +306,7 @@ function normalizeResult(raw, maxScore, pageCount, notePlan = null) {
       let group = String(it.group || '').trim().slice(0, 6) || inferGroup(short);
       // AI ghi nhóm chung chung "TL" / xếp nhầm TLN vào ĐS → lấy nhóm theo nhãn ý ("4a" → B4, "TLN1" → TLN)
       const byKey = keyGroup(itemKey({ short, question: it.question, group, kind }));
-      if (/^(TL|TỰ LU|TULUAN)/i.test(group) && !/^TLN/i.test(group) ? /^B(\d|[IVX])/.test(byKey) : /^(TN|ĐS|TLN)$/.test(byKey)) group = byKey;
+      if (/^(TL|TỰ LU|TULUAN)/i.test(group) && /^B(\d|[IVX])/.test(byKey) ? true : /^(TN|ĐS|TLN)$/.test(byKey)) group = byKey;
       // Điểm lẻ do AI ghi (vd 0,33 ở ý 0,5đ) → về bước 0,25 của biểu điểm
       if (kind === 'essay' && Math.abs(max * 4 - Math.round(max * 4)) < 1e-9 && pts < max) pts = Math.min(max, Math.round(pts * 4) / 4);
       return {

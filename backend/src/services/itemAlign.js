@@ -9,14 +9,24 @@ const OBJ = [
   ['ĐS', /^(?:đs|ds|đ[/-]s|đúng[/-]?sai)(?:câu)?/],
 ];
 
+// AI viết tắt nhầm "TLN" cho TỰ LUẬN (27/12/2026: 3 bài lớp 7A0, "Tự luận Bài 1a" mang nhóm TLN → cộng 2 lần, tổng 18đ).
+// Câu ghi rõ "Tự luận" / "Bài ...", hoặc ý loại essay nhóm TLN mà tên không nói trả lời ngắn → là tự luận.
+function mislabeledEssay(it) {
+  const q = String((it && it.question) || '').normalize('NFC').toLowerCase().trim();
+  if (/^(?:tự luận|bài\s*(?:\d|[ivx]))/.test(q)) return true;
+  return String((it && it.group) || '').trim().toUpperCase() === 'TLN' && it.kind === 'essay' && !/^(?:tln|trả lời ngắn)/.test(q);
+}
+
 // Nhãn → khoá chuẩn: 'TN3', 'ĐS1', 'B5A', 'BI.2'. Không nhận ra → nhãn viết liền.
 function itemKey(it) {
-  const s = String((it && (it.short || it.question)) || '').normalize('NFC').toLowerCase().replace(/\s+/g, '');
+  const essay = mislabeledEssay(it);
+  const full = String((it && (it.short || it.question)) || '').normalize('NFC').toLowerCase().replace(/\s+/g, '');
+  const s = essay ? full.replace(/^tln[.:-]*(?=\d)/, '') : full;
   const clean = (t) => t.replace(/[)(:,;]/g, '').replace(/^[.\-]+|[.\-]+$/g, '').replace(/(\d)[.\-](?=[a-zđ])/g, '$1').toUpperCase();
   for (const [name, re] of OBJ) if (re.test(s)) return name + clean(s.replace(re, ''));
   const body = clean(s.replace(/^(?:tựluận|tl)[.:-]*/, '').replace(/^(?:bài|câu|ý|b|c)\.?(?=\d|[ivx]+(?:[.)\d]|$))/, ''));
   const grp = String((it && it.group) || '').trim().toUpperCase().replace('DS', 'ĐS');
-  if (['TN', 'ĐS', 'TLN'].includes(grp)) return grp + body; // nhãn chỉ có số ("1"), nhóm "TN"
+  if (!essay && ['TN', 'ĐS', 'TLN'].includes(grp)) return grp + body; // nhãn chỉ có số ("1"), nhóm "TN"
   if (/^(?:\d|[IVX]+(?:\.|\d|$))/.test(body)) return `B${body}`;
   if (/^[A-ZĐ]$/.test(body) && /^B\d+$/.test(grp)) return grp + body; // short "a", group "B1"
   return body || s.toUpperCase();

@@ -84,6 +84,20 @@ assert.deepStrictEqual(applyNotePoints(tn, new Map([['B1', 2]])), { items: tn, c
   prompts.forEach((t) => assert.ok(t.indexOf(NOTE) > 0 && t.indexOf(NOTE) < t.indexOf('CHỈ CHẤM CÁC PHẦN SAU') && t.indexOf(NOTE) < t.indexOf('ĐÁP ÁN CÁC PHẦN KHÁCH QUAN')));
   tasks.forEach((t) => assert.ok(t.includes(NOTE)));
   r.marks.review.comparison.forEach((x, i) => assert.strictEqual(x.final_points, r.marks.items[i].points));
+  // Lần 2 ghi nhóm "TLN" cho câu tự luận (dữ liệu thật bài 9144) → vẫn là 1 câu, không cộng 2 lần thành 18đ
+  const long = (x) => (x.kind === 'essay' ? { ...x, question: `Tự luận Bài ${x.short}` } : x);
+  const tln = dung().map(long).map((x) => (x.kind === 'essay' ? { ...x, group: 'TLN' } : x));
+  for (const second of [tln, tln.map((x) => ({ ...x, question: x.short })), tln.map((x) => (x.kind === 'essay' ? { ...x, short: `TLN${x.short}` } : x))]) {
+    r = await grade([res(dung().map(long)), res(second), res([])], NOTE);
+    check(r);
+    assert.strictEqual(r.marks.items.length, dung().length);
+    assert.ok(r.marks.items.every((x) => x.group !== 'TLN'));
+  }
+  // Câu trả lời ngắn thật vẫn là trả lời ngắn
+  const { itemKey } = require('../src/services/itemAlign');
+  assert.strictEqual(itemKey({ short: '9', group: 'TLN', kind: 'objective', question: 'Câu 9' }), 'TLN9');
+  assert.strictEqual(itemKey({ short: '9', group: 'TLN', kind: 'essay', question: 'Trả lời ngắn câu 9' }), 'TLN9');
+  assert.strictEqual(itemKey({ short: 'TLN1', kind: 'objective', question: 'TLN câu 1' }), 'TLN1');
   // 3) Không có ghi chú → giữ cách cũ
   r = await grade([res(dung()), res(dung())], '');
   assert.strictEqual(r.marks.review.total.raw_max, 10.25);
