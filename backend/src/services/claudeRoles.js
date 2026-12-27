@@ -4,20 +4,23 @@
 const SETTING_KEY = 'claude_models';
 
 const MODEL_OPTIONS = [
-  { id: 'claude-opus-5-5', label: 'Opus 5.5', price: '$4 / $20', note: 'chính xác nhất, đắt nhất' },
-  { id: 'claude-sonnet-5-5', label: 'Sonnet 5.5', price: '$2 / $10', note: 'cân bằng' },
+  { id: 'claude-opus-5-6', label: 'Opus 5.6', price: '$4 / $20', note: 'chính xác nhất, đắt nhất' },
+  { id: 'claude-sonnet-5-6', label: 'Sonnet 5.6', price: '$2 / $10', note: 'cân bằng' },
   { id: 'claude-haiku-5-5', label: 'Haiku 5.5', price: '$0.10 / $0.50', note: 'rẻ nhất' },
 ];
 
 const ROLES = {
   // effort 'medium' (15/12/2026): phần suy nghĩ chiếm ~60% tiền lượt chấm 1; ý lệch vẫn có lượt phân xử (effort high)
-  grade1: { label: 'Chấm lần 1', default: 'claude-sonnet-5-5', effort: 'medium' },
+  grade1: { label: 'Chấm lần 1', default: 'claude-sonnet-5-6', effort: 'medium' },
   grade2: { label: 'Chấm lần 2 (độc lập)', default: 'claude-haiku-5-5', effort: 'medium' },
-  review: { label: 'Phân xử ý lệch', default: 'claude-opus-5-5', effort: 'high' },
+  review: { label: 'Phân xử ý lệch', default: 'claude-opus-5-6', effort: 'high' },
   light: { label: 'Việc nhỏ (đọc đáp án)', default: 'claude-haiku-5-5', effort: 'low' },
 };
 
 const MODEL_IDS = new Set(MODEL_OPTIONS.map((m) => m.id));
+// Cài đặt đã lưu từ trước 27/12/2026 ghi model 5.5 → tự hiểu là bản 5.6 cùng dòng (Haiku chưa có bản mới hơn 5.5)
+const UPGRADED = { 'claude-opus-5-5': 'claude-opus-5-6', 'claude-sonnet-5-5': 'claude-sonnet-5-6' };
+const current = (id) => UPGRADED[id] || id;
 const memory = new Map();
 
 function readRaw() {
@@ -47,7 +50,8 @@ function getSettings() {
   const savedModels = saved && typeof saved.models === 'object' && saved.models ? saved.models : {};
   const models = {};
   for (const [role, def] of Object.entries(ROLES)) {
-    models[role] = MODEL_IDS.has(savedModels[role]) ? savedModels[role] : def.default;
+    const id = current(savedModels[role]);
+    models[role] = MODEL_IDS.has(id) ? id : def.default;
   }
   const batch = saved && typeof saved.batch === 'boolean' ? saved.batch : true;
   return { models, batch };
@@ -61,7 +65,8 @@ function saveSettings(body = {}) {
     if (!body.models || typeof body.models !== 'object' || Array.isArray(body.models)) {
       throw new Error('Danh sách model không hợp lệ');
     }
-    for (const [role, id] of Object.entries(body.models)) {
+    for (const [role, rawId] of Object.entries(body.models)) {
+      const id = current(rawId);
       if (!Object.prototype.hasOwnProperty.call(ROLES, role)) {
         throw new Error(`Vai trò không hợp lệ: ${role}`);
       }

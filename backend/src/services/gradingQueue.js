@@ -9,7 +9,7 @@ const { removeGradedFiles } = require('./gradingPages');
 const { batchEnabled, claudeBatchActive } = require('./geminiClient');
 const aiKeys = require('./aiKeys');
 const { lessonsFor, commonErrorHints } = require('./gradingLessons');
-const { scoreStructured, scoreHsa, partMax, round2, rawMaxScore, scaleToTarget, composeAutoFeedback, composeEssayFeedback, essayDetailsOf, rescoreForKeyChange } = require('./homeworkScoring');
+const { scoreStructured, scoreHsa, partMax, round2, finalTotal, composeAutoFeedback, composeEssayFeedback, essayDetailsOf, rescoreForKeyChange } = require('./homeworkScoring');
 
 const MAX_ATTEMPTS = 5;            // số lần thử chấm tối đa trước khi đánh dấu thất bại
 const RETRY_DELAY_MS = 30_000;     // chờ trước khi thử lại một bài bị lỗi
@@ -183,7 +183,7 @@ function rescoreAfterKeyEdit(homeworkId, { oldPartsConfig, oldHsaConfig, oldMaxS
         if (sub && gradeHsaSubmission(db, KINDS.hw, sub, r.id)) updated++; else skipped++;
       });
     } else {
-      const rows = db.prepare(`SELECT id, score, structured_answers, grading_details FROM submissions
+      const rows = db.prepare(`SELECT id, score, structured_answers, grading_details, graded_by_ai FROM submissions
         WHERE homework_id=? AND score IS NOT NULL AND structured_answers IS NOT NULL
           AND COALESCE(grading_status,'') NOT IN ('pending','scheduled','grading')`).all(hw.id);
       const upd = db.prepare('UPDATE submissions SET score=?, grading_details=? WHERE id=?');
@@ -193,7 +193,7 @@ function rescoreAfterKeyEdit(homeworkId, { oldPartsConfig, oldHsaConfig, oldMaxS
           if (active.has(`hw:${s.id}`)) { skipped++; return; }
           // Bài bị 0 điểm cả bài vì không tự viết tay → giữ 0, không tính lại phần máy chấm
           if (/"zero_all":/.test(s.grading_details || '')) { skipped++; return; }
-          const r = rescoreForKeyChange({ oldCfg: oldPartsConfig, newCfg: hw.parts_config, structuredAnswers: s.structured_answers, score: s.score, gradingDetails: s.grading_details, maxScore });
+          const r = rescoreForKeyChange({ oldCfg: oldPartsConfig, newCfg: hw.parts_config, structuredAnswers: s.structured_answers, score: s.score, gradingDetails: s.grading_details, maxScore, byAi: !!s.graded_by_ai });
           if (!r) { skipped++; return; }
           upd.run(r.score, JSON.stringify(r.details), s.id);
           updated++;
@@ -484,7 +484,7 @@ async function analyze(kind, K, sub, submissionId) {
   return { cfg, det, aiObjective, aiEssay, needAi, cannotGrade, aiMax: aiMax || sub.max_score, scope, answerPath, subPaths };
 }
 
-// Tạo hàm header(aiScore) truyền vào renderGradedPages để ghi điểm CẢ BÀI (gồm phần máy tự chấm) lên ảnh.
+// Tạo hàm header(kết quả AI) truyền vào renderGradedPages để ghi điểm CẢ BÀI (gồm phần máy tự chấm) lên ảnh.
 const AUTO_PART_LABEL = { multiple_choice: 'TN', true_false: 'ĐS', short_answer: 'TLN' };
 function headerFor(sub, ctx) {
   const { cfg, det } = ctx;
@@ -495,19 +495,21 @@ function headerFor(sub, ctx) {
       autoParts.push({ label: AUTO_PART_LABEL[k], points: round2((det.partScore && det.partScore[k]) || 0), max: partMax(cfg, k) });
     });
   }
-  return (aiScore) => {
-    const rawEarned = round2((det ? det.score : 0) + (Number(aiScore) || 0));
-    let total = cfg ? scaleToTarget(rawEarned, rawMaxScore(cfg), sub.max_score) : rawEarned;
-    if (sub.max_score != null) total = Math.max(0, Math.min(sub.max_score, total));
-    return { total, totalMax: sub.max_score, autoParts };
+  return (ai) => {
+    const t = totalFor(sub, ctx, ai);
+    return { ...t, totalMax: sub.max_score, autoParts };
   };
+}
+
+// Điểm cả bài từ kết quả phần AI ({ sumPts, sumMax, rubricTotal }; null = không có phần AI) — xem finalTotal
+function totalFor(sub, ctx, ai) {
+  return finalTotal({ cfg: ctx.cfg, det: ctx.det, ai: ai || null, aiMax: ctx.aiMax, maxScore: sub.max_score });
 }
 
 // ── Lưu kết quả (phần máy chấm + phần AI chấm) ─────────────────────────────────────────────
 function finalize(kind, K, sub, submissionId, ctx, aiResult) {
   const db = getDb();
   const { cfg, det, aiEssay, needAi, cannotGrade } = ctx;
-  const aiScore = aiResult ? aiResult.score || 0 : 0;
   const aiDetails = aiResult ? (aiResult.details || []).slice() : [];
   const aiFeedback = aiResult ? aiResult.feedback || '' : '';
   const aiMarks = aiResult ? aiResult.marks || null : null; // ảnh bài làm đã chấm + kết quả đối chiếu
@@ -519,10 +521,8 @@ function finalize(kind, K, sub, submissionId, ctx, aiResult) {
     comment: 'Chưa có đáp án để chấm — hãy nhập đáp án các câu này hoặc tải File đáp án (PDF) để AI tự đọc.',
   }));
 
-  // Gộp điểm THÔ (tổng các câu) rồi QUY ĐỔI về thang giáo viên chọn (sub.max_score)
-  const rawEarned = round2(det.score + aiScore);
-  let total = cfg ? scaleToTarget(rawEarned, rawMaxScore(cfg), sub.max_score) : rawEarned;
-  if (sub.max_score != null) total = Math.max(0, Math.min(sub.max_score, total));
+  // Điểm cả bài: cùng 1 hàm với điểm vẽ trên ảnh + nhãn "Chốt" (homeworkScoring.finalTotal)
+  let { total } = totalFor(sub, ctx, aiResult ? aiResult.totals : null);
   let details = [...det.details, ...aiDetails];
   // Bài nộp không tự viết tay — ảnh chụp màn hình / lời giải in sẵn / ảnh chữ viết tay do AI tạo (cả 2 lần chấm AI đều
   // nhận ra) → 0 điểm CẢ BÀI, kể cả phần

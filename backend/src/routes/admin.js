@@ -411,7 +411,7 @@ router.post('/ai-keys/test', async (req, res) => {
       if (provider === 'claude') {
         const Anthropic = require('@anthropic-ai/sdk');
         try {
-          await new Anthropic({ apiKey: key, maxRetries: 0, timeout: 30_000 }).models.retrieve('claude-opus-5-5');
+          await new Anthropic({ apiKey: key, maxRetries: 0, timeout: 30_000 }).models.retrieve('claude-opus-5-6');
           aiKeys.markOk(key);
           return { id: id || null, source, masked: aiKeys.mask(key), ok: true, message: 'Key Claude dùng được' };
         } catch (e) {

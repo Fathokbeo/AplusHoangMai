@@ -36,26 +36,26 @@ cc.generateClaude = async (model, parts, opts, key) => {
   // 1) Key nhận đúng hãng
   const all = keys.allKeys();
   assert.deepStrictEqual(all.map((k) => k.provider).sort(), ['claude', 'gemini']);
-  assert.deepStrictEqual(keys.keysFor('claude-sonnet-5-5', { rotate: false }), ['sk-ant-api03-FAKEclaudekey0000000000']);
+  assert.deepStrictEqual(keys.keysFor('claude-sonnet-5-6', { rotate: false }), ['sk-ant-api03-FAKEclaudekey0000000000']);
   assert.deepStrictEqual(keys.keysFor('gemini-3.8-flash', { rotate: false }), ['AIzaFAKEgeminikey000000000000000']);
 
-  // 2) Danh sách model: Claude đứng CUỐI (mặc định grade1 = claude-sonnet-5-5)
+  // 2) Danh sách model: Claude đứng CUỐI (mặc định grade1 = claude-sonnet-5-6)
   const { strongModels, gradingModels } = aiGrading;
   const sm = strongModels();
-  // Lượt 2 Gemini ưu tiên gemini-3.8-flash; lượt 1 / đối chiếu giữ hydrogen đầu; Claude vẫn đứng cuối
+  // Lượt 2 Gemini ưu tiên gemini-3.8-flash; lượt 1 / đối chiếu giữ Helium đầu, Hydrogen kế tiếp; Claude vẫn đứng cuối
   const p2 = aiGrading.withRole(sm, 'grade2');
   assert.strictEqual(p2[0], 'gemini-3.8-flash');
-  assert.strictEqual(p2[1], 'gemini-4-hydrogen');
+  assert.deepStrictEqual(p2.slice(1, 3), ['gemini-helium', 'gemini-4-hydrogen']);
   assert.strictEqual(p2.length, sm.length);
   assert.strictEqual(p2[p2.length - 1], 'claude-haiku-5-5');
-  assert.strictEqual(aiGrading.withRole(sm, 'grade1')[0], 'gemini-4-hydrogen');
-  assert.strictEqual(aiGrading.withRole(sm, 'review')[0], 'gemini-4-hydrogen');
+  assert.strictEqual(aiGrading.withRole(sm, 'grade1')[0], 'gemini-helium');
+  assert.strictEqual(aiGrading.withRole(sm, 'review')[0], 'gemini-helium');
   process.env.GEMINI_PASS2_MODEL = 'off';
-  assert.strictEqual(aiGrading.withRole(sm, 'grade2')[0], 'gemini-4-hydrogen');
+  assert.strictEqual(aiGrading.withRole(sm, 'grade2')[0], 'gemini-helium');
   delete process.env.GEMINI_PASS2_MODEL;
-  assert.strictEqual(sm[sm.length - 1], 'claude-sonnet-5-5');
+  assert.strictEqual(sm[sm.length - 1], 'claude-sonnet-5-6');
   assert.ok(sm.slice(0, -1).every((m) => m.startsWith('gemini-')));
-  assert.strictEqual(gradingModels()[gradingModels().length - 1], 'claude-sonnet-5-5');
+  assert.strictEqual(gradingModels()[gradingModels().length - 1], 'claude-sonnet-5-6');
 
   // 3) Gemini hết lượt NGÀY mọi model → gọi Claude
   const gemModels = [...new Set([
@@ -65,16 +65,16 @@ cc.generateClaude = async (model, parts, opts, key) => {
   gemModels.forEach((m) => keys.markLimited('AIzaFAKEgeminikey000000000000000', m, 30, '429 quota [PerDay]'));
   const r = await gc.generateJson(sm, [{ text: 'đề' }], {});
   assert.strictEqual(r.json.ok, 'claude');
-  assert.deepStrictEqual(log.map((x) => x.model), ['claude-sonnet-5-5']);
+  assert.deepStrictEqual(log.map((x) => x.model), ['claude-sonnet-5-6']);
 
   // 4) Claude 429 → báo quota, có retryAt
-  claudeBehavior = () => { const e = new Error('429 claude-sonnet-5-5: rate_limit_error'); e.status = 429; e.retryDelaySec = 0.001; throw e; };
+  claudeBehavior = () => { const e = new Error('429 claude-sonnet-5-6: rate_limit_error'); e.status = 429; e.retryDelaySec = 0.001; throw e; };
   await assert.rejects(gc.generateJson(sm, [{ text: 'đề' }], {}), (e) => e.quota === true && e.retryAt > Date.now());
 
   // 5) Trần ngân sách: vượt → Claude biến khỏi danh sách model
   process.env.CLAUDE_DAILY_BUDGET_USD = '0.005';
   assert.ok(require('../src/services/claudeBudget').today().over, 'đã tiêu 0.01 > trần 0.005');
-  assert.ok(!strongModels().includes('claude-sonnet-5-5'));
+  assert.ok(!strongModels().includes('claude-sonnet-5-6'));
   delete process.env.CLAUDE_DAILY_BUDGET_USD;
 
   await new Promise((res) => setTimeout(res, 1500)); // key Claude hết "giới hạn/phút" giả của bước 4
@@ -96,7 +96,7 @@ cc.generateClaude = async (model, parts, opts, key) => {
   });
   assert.strictEqual(log.length, 2, 'nhóm đã giữ chỗ chạy đủ 2 lượt');
   assert.strictEqual(budget.today().reserved, 0, 'xong nhóm thì nhả chỗ');
-  assert.ok(!budget.today().canStart && !strongModels().includes('claude-sonnet-5-5'), 'hết ngân sách → không nhận bài mới');
+  assert.ok(!budget.today().canStart && !strongModels().includes('claude-sonnet-5-6'), 'hết ngân sách → không nhận bài mới');
   //   chi phí mỗi bài → trung bình
   budget.recordSubmissions([0.5, 0.7, 0.6]);
   assert.ok(Math.abs(budget.estimatePerSubmission() - 0.72) < 1e-6, 'ước tính = TB 0.6 × 1.2');
@@ -104,7 +104,7 @@ cc.generateClaude = async (model, parts, opts, key) => {
   // 5c) TRẦN CỨNG: nhóm đã giữ chỗ cũng dừng khi tiêu tới trần + 10%
   const spentNow = budget.today().usd; // ≈3.01
   process.env.CLAUDE_DAILY_BUDGET_USD = String(spentNow + 1.0); // còn 1.0 ≥ 0.72 → giữ chỗ được; trần cứng = trần × 1.1
-  claudeBehavior = () => ({ json: { ok: 'claude' }, model: 'claude-sonnet-5-5', usage: { costUsd: 1.5 } });
+  claudeBehavior = () => ({ json: { ok: 'claude' }, model: 'claude-sonnet-5-6', usage: { costUsd: 1.5 } });
   log.length = 0;
   await assert.rejects(budget.withGroupTicket(1, async () => {
     await gc.generateJson(sm, [{ text: 'đề' }], {}); // tiêu 1.5 → vượt trần cứng
@@ -117,7 +117,7 @@ cc.generateClaude = async (model, parts, opts, key) => {
   process.env.CLAUDE_DAILY_BUDGET_USD = String(budget.today().usd + 1.8); // còn 1.8: nhóm A giữ 0.72, còn 1.08 < 2 × 0.72
   let releaseA;
   const holdA = new Promise((r) => { releaseA = r; });
-  claudeBehavior = async () => { await holdA; return { json: { ok: 'claude' }, model: 'claude-sonnet-5-5', usage: { costUsd: 0.01 } }; };
+  claudeBehavior = async () => { await holdA; return { json: { ok: 'claude' }, model: 'claude-sonnet-5-6', usage: { costUsd: 0.01 } }; };
   log.length = 0;
   const groupA = budget.withGroupTicket(1, () => gc.generateJson(sm, [{ text: 'đề A' }], {}));
   await new Promise((r) => setImmediate(r));
@@ -130,7 +130,7 @@ cc.generateClaude = async (model, parts, opts, key) => {
   delete process.env.CLAUDE_DAILY_BUDGET_USD;
 
   // 6) Batch Google không bao giờ nhận model/key Claude
-  assert.strictEqual(keys.batchKey('claude-sonnet-5-5'), null);
+  assert.strictEqual(keys.batchKey('claude-sonnet-5-6'), null);
 
   // 7) Model + effort theo vai trò: lượt 1 (sonnet/high), lượt 2 (haiku/medium), đối chiếu (opus/high), light (haiku/low)
   log.length = 0;
@@ -156,25 +156,30 @@ cc.generateClaude = async (model, parts, opts, key) => {
   const rubric = await aiGrading.generateFeedbackRubric(__filename);
   assert.strictEqual(rubric.overview, 'phương trình bậc hai');
   assert.deepStrictEqual(log.map((x) => [x.model, x.effort]), [
-    ['claude-sonnet-5-5', 'medium'],
+    ['claude-sonnet-5-6', 'medium'],
     ['claude-haiku-5-5', 'medium'],
-    ['claude-opus-5-5', 'high'],
+    ['claude-opus-5-6', 'high'],
     ['claude-haiku-5-5', 'low'],
   ]);
 
   // 8) saveSettings đổi grade2 → sonnet thì lượt 2 dùng sonnet; id lạ / vai trò lạ → throw
   assert.throws(() => claudeRoles.saveSettings({ models: { grade2: 'claude-khong-ton-tai' } }), /Model không hợp lệ/);
-  assert.throws(() => claudeRoles.saveSettings({ models: { roleLa: 'claude-sonnet-5-5' } }), /Vai trò không hợp lệ/);
-  claudeRoles.saveSettings({ models: { grade2: 'claude-sonnet-5-5' } });
+  assert.throws(() => claudeRoles.saveSettings({ models: { roleLa: 'claude-sonnet-5-6' } }), /Vai trò không hợp lệ/);
+  claudeRoles.saveSettings({ models: { grade2: 'claude-sonnet-5-6' } });
   log.length = 0;
   stepIdx = 0;
   gradingResponses[1] = gradingResponses[0]; // khớp điểm → không cần đối chiếu
   await aiGrading.gradeGroup(common, [{ files: [], studentAnswers: { multiple_choice: ['A'] } }]);
   assert.deepStrictEqual(log.map((x) => [x.model, x.effort]), [
-    ['claude-sonnet-5-5', 'medium'],
-    ['claude-sonnet-5-5', 'medium'],
+    ['claude-sonnet-5-6', 'medium'],
+    ['claude-sonnet-5-6', 'medium'],
   ]);
+  // Cài đặt cũ còn ghi model 5.5 → hiểu là bản 5.6 cùng dòng, không rơi về mặc định
+  claudeRoles.saveSettings({ models: { grade2: 'claude-opus-5-5' } });
+  assert.strictEqual(claudeRoles.modelFor('grade2'), 'claude-opus-5-6');
   claudeRoles.saveSettings({ models: { grade2: 'claude-haiku-5-5' } }); // trả lại mặc định
+  // Gemini Helium phải được gửi mức suy nghĩ như các model Gemini mạnh khác
+  assert.ok(aiGrading.strongModels().includes('gemini-helium'));
 
   // 9) Tích hợp Claude Batch qua geminiClient: gom lô, quá MAX_WAIT → cancel + rơi về realtime, CLAUDE_BATCH=0 → không tạo lô
   cc.generateClaude = realGenerateClaude;

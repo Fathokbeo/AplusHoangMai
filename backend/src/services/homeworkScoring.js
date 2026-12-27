@@ -251,6 +251,41 @@ function scaleToTarget(rawEarned, rawMax, scale) {
   return round2((Number(rawEarned) || 0) * s / rawMax);
 }
 
+// Bước làm tròn khi phải QUY ĐỔI thang điểm (mặc định 0,25 như giáo viên chấm tay)
+const scoreStep = () => (Number(process.env.SCORE_STEP) > 0 ? Number(process.env.SCORE_STEP) : 0.25);
+const roundStep = (n) => round2(Math.round(n / scoreStep() + 1e-9) * scoreStep());
+
+// ĐIỂM CẢ BÀI — nơi DUY NHẤT tính điểm chốt (lưu DB, vẽ lên ảnh, nhãn Lần 1 / Lần 2 / Chốt đều lấy từ đây).
+//  ai: { sumPts, sumMax, rubricTotal } của phần AI chấm (null = bài chỉ có máy chấm), aiMax: thang phần AI theo cấu hình.
+//  - Điểm tối đa các câu cộng lại ĐÚNG bằng thang bài → điểm = tổng các câu, không quy đổi, không làm tròn.
+//  - Khác thang → quy đổi MỘT lần rồi làm tròn theo bước 0,25 (trước đây quy đổi + làm tròn 2 lần → 7,25 thành 7,84).
+//  - Bài chỉ máy chấm: giữ cách tính cũ (2 số lẻ).
+// Trả { total, raw, rawMax, converted }: raw/rawMax = tổng điểm / tổng tối đa của các câu đang hiển thị.
+function finalTotal({ cfg, det, ai, aiMax, maxScore }) {
+  const scale = Number(maxScore) > 0 ? Number(maxScore) : null;
+  const clamp = (n) => (scale ? Math.max(0, Math.min(scale, n)) : Math.max(0, n));
+  const detScore = (det && det.score) || 0;
+  const cfgMax = cfg ? rawMaxScore(cfg) : 0;
+  if (!ai) {
+    const total = clamp(cfg ? scaleToTarget(detScore, cfgMax, maxScore) : detScore);
+    return { total, raw: round2(detScore), rawMax: cfgMax || scale, converted: !!(cfg && scale && Math.abs(cfgMax - scale) > 0.001) };
+  }
+  const autoMax = cfg ? round2(['multiple_choice', 'true_false', 'short_answer'].reduce((s, k) => s + (det && det.gradedParts && det.gradedParts[k] ? partMax(cfg, k) : 0), 0)) : 0;
+  const part = Number(aiMax) > 0 ? Number(aiMax) : (scale || ai.sumMax);
+  const raw = round2(detScore + ai.sumPts);
+  const near = (a, b) => Math.abs(a - b) < 0.01;
+  // Phần không ai chấm được (chưa nộp tự luận, chưa có đáp án...) vẫn tính vào thang, điểm 0
+  const uncovered = cfg ? Math.max(0, round2(cfgMax - autoMax - part)) : 0;
+  if (scale && uncovered < 0.01 && near(autoMax + ai.sumMax, scale)) return { total: clamp(raw), raw, rawMax: scale, converted: false };
+  // AI bỏ sót ý → ý thiếu tính 0 (mẫu số theo tổng biểu điểm), không phóng điểm lên
+  const denom = near(ai.sumMax, part) ? ai.sumMax : Math.max(ai.sumMax, ai.rubricTotal || part);
+  const aiRaw = denom > 0 ? (ai.sumPts * part) / denom : ai.sumPts;
+  const whole = cfg ? cfgMax : part;
+  const same = near(denom, part) && (!scale || near(whole, scale));
+  const exact = scale && whole > 0 ? ((detScore + aiRaw) * scale) / whole : detScore + aiRaw;
+  return { total: clamp(same ? raw : roundStep(exact)), raw, rawMax: round2(autoMax + uncovered + denom), converted: !same };
+}
+
 const PART_LABEL_TXT = { multiple_choice: 'Trắc nghiệm', true_false: 'Đúng/Sai', short_answer: 'Trả lời ngắn' };
 
 // ── Giáo viên SỬA đáp án → tự cập nhật điểm bài đã chấm (KHÔNG gọi AI) ─────────────────────────
@@ -267,7 +302,7 @@ function partCount(cfg, key) {
   const p = cfg[key] || {};
   return { n: Array.isArray(p.answers) ? p.answers.length : 0, count: parseInt(p.count) || 0 };
 }
-function rescoreForKeyChange({ oldCfg, newCfg, structuredAnswers, score, gradingDetails, maxScore } = {}) {
+function rescoreForKeyChange({ oldCfg, newCfg, structuredAnswers, score, gradingDetails, maxScore, byAi = false } = {}) {
   const oc = parsePartsConfig(oldCfg);
   const nc = parsePartsConfig(newCfg);
   if (!oc || !nc) return null;
@@ -311,7 +346,10 @@ function rescoreForKeyChange({ oldCfg, newCfg, structuredAnswers, score, grading
 
   const ms = Number(maxScore);
   const hi = isFinite(ms) && ms > 0 ? ms : Infinity;
-  const next = round2(Math.max(0, Math.min(hi, (Number(score) || 0) + scaleToTarget(deltaRaw, rawMaxScore(oc), maxScore))));
+  let next = (Number(score) || 0) + scaleToTarget(deltaRaw, rawMaxScore(oc), maxScore);
+  // Bài có AI chấm mà phải quy đổi thang → vẫn giữ bước tròn như lúc chấm (xem finalTotal)
+  if (byAi && Math.abs(rawMaxScore(oc) - ms) > 0.001) next = roundStep(next);
+  next = round2(Math.max(0, Math.min(hi, next)));
 
   let details = gradingDetails;
   if (typeof details === 'string') { try { details = JSON.parse(details); } catch { details = null; } }
@@ -533,6 +571,8 @@ module.exports = {
   computeMaxScore,
   rawMaxScore,
   scaleToTarget,
+  finalTotal,
+  roundStep,
   saMatch,
   scoreStructured,
   scoreHsa,

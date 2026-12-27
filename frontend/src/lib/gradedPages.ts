@@ -9,6 +9,8 @@ export type GradedReview = {
   run2?: { score: number; model: string } | null;
   final?: { score: number; model?: string } | null;
   spread?: number | null;
+  // Tổng các câu → điểm cả bài. Bài chấm trước 27/12/2026 không có: run1/run2/final là điểm PHẦN AI, chưa quy đổi.
+  total?: { raw: number; raw_max: number; score: number; max: number; converted: boolean };
   skipped?: boolean;
   group_size?: number;
   used_fallback?: boolean;

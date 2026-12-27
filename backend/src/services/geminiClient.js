@@ -84,8 +84,8 @@ function buildRequest(model, parts, opts = {}) {
   if (opts.schema) generationConfig.responseSchema = opts.schema;
   if (opts.temperature != null) generationConfig.temperature = opts.temperature;
   if (opts.mediaResolution) generationConfig.mediaResolution = opts.mediaResolution;
-  // Gemini 3.x/4: thinkingLevel; Gemini 2.5: thinkingBudget (-1 = tự động)
-  if (/^gemini-(3|4)/.test(model)) generationConfig.thinkingConfig = { thinkingLevel: opts.thinkingLevel || 'high' };
+  // Gemini 3.x/4/Helium: thinkingLevel; Gemini 2.5: thinkingBudget (-1 = tự động)
+  if (/^gemini-(3|4|helium)/.test(model)) generationConfig.thinkingConfig = { thinkingLevel: opts.thinkingLevel || 'high' };
   else if (/^gemini-2\.5/.test(model)) generationConfig.thinkingConfig = { thinkingBudget: -1 };
   return { contents: [{ role: 'user', parts }], generationConfig };
 }

@@ -4,6 +4,7 @@ const { parsePartsConfig, partEnabled, describeAnswerKey, describeStudentAnswers
 const { generateJson, generateJsonMulti, isQuotaError } = require('./geminiClient');
 const { withCacheBreak, isClaudeModel, processedImageSize, imageLimits } = require('./claudeClient');
 const claudeRoles = require('./claudeRoles');
+const { itemKey, keyGroup, dedupeItems, alignRuns } = require('./itemAlign');
 const { preparePages, renderGradedPages, orientationPreview, textLineDirection } = require('./gradingPages');
 
 // ── Chọn model ───────────────────────────────────────────────────────────────────────
@@ -14,7 +15,8 @@ const { preparePages, renderGradedPages, orientationPreview, textLineDirection }
 //      tầng này được gắn cờ "nên xem lại" cho giáo viên.
 // Không bao giờ dùng bản Lite để chấm. Ghi đè: GEMINI_GRADING_MODELS / GEMINI_FALLBACK_MODELS="m1,m2,...".
 const DEFAULT_GRADING_MODELS = [
-  'gemini-4-hydrogen',  // đo thực tế: chấm sát giáo viên nhất trong các model đã thử
+  'gemini-helium',      // ra 12/2026, bản kế nhiệm Hydrogen (27/12/2026 thầy yêu cầu dùng cả hai) — chưa đo với điểm giáo viên
+  'gemini-4-hydrogen',  // đo thực tế: chấm sát giáo viên nhất trong các model đã thử; dùng khi Helium hết lượt
   'gemini-3.8-flash',
   'gemini-3.7-flash',
   'gemini-3.6-flash',
@@ -42,8 +44,8 @@ function claudeModelsFor(role) {
   return m ? [m] : [];
 }
 const claudeModels = () => claudeModelsFor('grade1');
-// Lượt 2 của Gemini ưu tiên một model mạnh KHÁC lượt 1 (mặc định gemini-3.8-flash): đỡ tốn lượt gemini-4-hydrogen và
-// hai model khác nhau dễ bắt chỗ đọc nhầm của nhau hơn. Lượt 1 + đối chiếu vẫn hydrogen trước. Ghi đè GEMINI_PASS2_MODEL
+// Lượt 2 của Gemini ưu tiên một model mạnh KHÁC lượt 1 (mặc định gemini-3.8-flash): đỡ tốn lượt gemini-helium và
+// hai model khác nhau dễ bắt chỗ đọc nhầm của nhau hơn. Lượt 1 + đối chiếu vẫn Helium trước, rồi Hydrogen. Ghi đè GEMINI_PASS2_MODEL
 // (off = như lượt 1). Chỉ đổi thứ tự trong danh sách sẵn có → không bao giờ thêm bản Lite / model bị cấm.
 function pass2First(models) {
   const want = String(process.env.GEMINI_PASS2_MODEL || 'gemini-3.8-flash').trim();
@@ -248,7 +250,8 @@ function inferGroup(short) {
 //    NGOẠI LỆ: tổng max_points các ý ĐÚNG BẰNG thang phần AI chấm (giáo viên đặt) → các ý đã phủ đủ thang,
 //    rubric_total lớn hơn là AI khai nhầm (cộng cả câu ngoài bài giao…) → mẫu số = tổng các ý. Trước đây
 //    (12A0, 20/12/2026) 3 câu tự luận 1đ, AI khai rubric_total=4 → 2,75đ bị quy về 2,0đ, cả bài 8,67 thay vì 9,67.
-//  - điểm cuối làm tròn theo bước SCORE_STEP (mặc định 0,25 như giáo viên chấm tay).
+//  - có quy đổi thì làm tròn theo bước SCORE_STEP (mặc định 0,25). Đây là điểm PHẦN AI; điểm cả bài: homeworkScoring.finalTotal.
+//  - ý liệt kê 2 lần ("B5" + "5a", "5b") chỉ tính 1 lần (itemAlign.dedupeItems).
 // Claude được xin toạ độ PIXEL (xem claudeClient.toPixelWording) → đổi box_2d / errors / header_boxes về thang
 // 0–1000 theo kích thước ảnh Claude thực sự xử lý (trang k = pages[k-1]). Gemini: giữ nguyên.
 function claudePixelBoxesToNorm(raw, pages, model) {
@@ -283,10 +286,10 @@ const coversScale = (sumMax, maxScore) => maxScore > 0 && Math.abs(sumMax - maxS
 
 function normalizeResult(raw, maxScore, pageCount) {
   const validPage = (p) => Number.isInteger(Number(p)) && Number(p) >= 1 && Number(p) <= pageCount;
-  const items = (Array.isArray(raw && raw.items) ? raw.items : [])
+  const items = dedupeItems((Array.isArray(raw && raw.items) ? raw.items : [])
     .filter((it) => it && (it.question || it.short))
     .map((it) => {
-      const max = Math.max(0, Number(it.max_points) || 0);
+      const max = round2(Math.max(0, Number(it.max_points) || 0));
       let pts = Math.max(0, Math.min(max, Number(it.points) || 0));
       let status = ['correct', 'partial', 'wrong', 'missing'].includes(it.status) ? it.status : 'partial';
       const attempted = it.attempted !== false && status !== 'missing';
@@ -296,8 +299,13 @@ function normalizeResult(raw, maxScore, pageCount) {
       else status = 'partial';
       const page = validPage(it.page) ? Number(it.page) : 0;
       const short = String(it.short || it.question || '').slice(0, 14);
-      const group = String(it.group || '').trim().slice(0, 6) || inferGroup(short);
       const kind = it.kind === 'objective' || it.kind === 'essay' ? it.kind : 'essay';
+      let group = String(it.group || '').trim().slice(0, 6) || inferGroup(short);
+      // AI ghi nhóm chung chung "TL" / xếp nhầm TLN vào ĐS → lấy nhóm theo nhãn ý ("4a" → B4, "TLN1" → TLN)
+      const byKey = keyGroup(itemKey({ short, question: it.question, group, kind }));
+      if (/^(TL|TỰ LU|TULUAN)/i.test(group) && !/^TLN/i.test(group) ? /^B(\d|[IVX])/.test(byKey) : /^(TN|ĐS|TLN)$/.test(byKey)) group = byKey;
+      // Điểm lẻ do AI ghi (vd 0,33 ở ý 0,5đ) → về bước 0,25 của biểu điểm
+      if (kind === 'essay' && Math.abs(max * 4 - Math.round(max * 4)) < 1e-9 && pts < max) pts = Math.min(max, Math.round(pts * 4) / 4);
       return {
         question: String(it.question || it.short).slice(0, 100),
         short,
@@ -335,7 +343,7 @@ function normalizeResult(raw, maxScore, pageCount) {
         it.errors = [{ page: it.page, box_2d: it.box_2d.slice(), note: shortReason(it.reason), fix: '', auto: true }];
       }
       return it;
-    });
+    }));
 
   const sumMax = round2(items.reduce((s, it) => s + it.max_points, 0));
   const sumPts = round2(items.reduce((s, it) => s + it.points, 0));
@@ -343,7 +351,8 @@ function normalizeResult(raw, maxScore, pageCount) {
   const denom = coversScale(sumMax, maxScore) ? sumMax : Math.max(sumMax, rubricTotal || maxScore);
   let score = maxScore > 0 && denom > 0 ? (sumPts * maxScore) / denom : sumPts;
   const step = Number(process.env.SCORE_STEP) > 0 ? Number(process.env.SCORE_STEP) : 0.25;
-  score = round2(Math.round(score / step + 1e-9) * step);
+  // Chỉ làm tròn khi phải quy đổi; các ý đã đủ thang → điểm = đúng tổng các ý
+  score = coversScale(denom, maxScore) ? round2(score) : round2(Math.round(score / step + 1e-9) * step);
   score = Math.max(0, Math.min(maxScore, score));
 
   // Thứ tự trang: phải là hoán vị của 1..N, thiếu trang nào thì nối vào cuối.
@@ -693,21 +702,23 @@ ${hasAnswerFile ? '\nTài liệu đính kèm ngay sau đây là FILE ĐÁP ÁN /
   }
 
   // ── ĐỐI CHIẾU: server so từng ý; em nào có ý LỆCH thì gom chung 1 lượt gọi đối chiếu ────────────
-  const keyOf = (it) => String(it.short || it.question || '').toLowerCase().replace(/\s+/g, '').replace(/^(tựluận|tl)/, '');
   const per = new Map(); // idx → { r1, r2, keys, m1, m2, disputed, comparison, final, reviewModel, reviewSkipped }
   S.forEach((s) => {
     const r1 = run1.get(s.idx) || null;
     const r2 = run2.get(s.idx) || null;
     const p = { r1, r2, final: null, comparison: [], reviewModel: null, reviewSkipped: false, disputed: [] };
     if (r1 && r2) {
-      p.m1 = new Map(r1.items.map((it) => [keyOf(it), it]));
-      p.m2 = new Map(r2.items.map((it) => [keyOf(it), it]));
+      // 2 lần chấm tách ý khác nhau (B5 ↔ 5a + 5b) → đưa về cùng cách tách trước khi so, tránh tính trùng 1 câu
+      const [a1, a2] = alignRuns(r1.items, r2.items);
+      p.m1 = new Map(a1.map((it) => [it.key, it]));
+      p.m2 = new Map(a2.map((it) => [it.key, it]));
       p.keys = [...new Set([...p.m1.keys(), ...p.m2.keys()])];
       p.disputed = p.keys.filter((k) => {
         const a = p.m1.get(k), b = p.m2.get(k);
         return !a || !b || Math.abs(a.points - b.points) > 1e-9 || Math.abs(a.max_points - b.max_points) > 1e-9;
       });
       p.comparison = p.keys.map((k) => ({
+        key: k,
         question: (p.m1.get(k) || p.m2.get(k)).question,
         run1_points: p.m1.has(k) ? p.m1.get(k).points : null,
         run2_points: p.m2.has(k) ? p.m2.get(k).points : null,
@@ -758,7 +769,8 @@ Trả về JSON theo schema.`,
         const rvw = reviewed.get(s.idx);
         if (!rvw) return; // AI bỏ sót em này → xử lý như đối chiếu lỗi bên dưới
         p.reviewModel = r.model;
-        const mr = new Map(rvw.items.map((it) => [keyOf(it), it]));
+        const [ra] = alignRuns(rvw.items, p.keys.map((k) => p.m1.get(k) || p.m2.get(k)));
+        const mr = new Map(ra.map((it) => [it.key, it]));
         // Ghép: ý khớp lấy theo lần 1; ý lệch lấy theo lần đối chiếu (AI quên trả ý nào → lấy lần chấm CHẶT hơn)
         const merged = p.keys.map((k) => {
           if (!p.disputed.includes(k)) return p.m1.get(k);
@@ -780,12 +792,11 @@ Trả về JSON theo schema.`,
           feedback: rvw.feedback || p.r1.feedback,
         }, maxScore, s.N);
         const comps = Array.isArray(rvw.raw && rvw.raw.comparison) ? rvw.raw.comparison : [];
-        const cr = new Map(comps.map((c) => [keyOf({ question: c.question }), c]));
-        p.comparison.forEach((c) => {
-          const k = keyOf({ question: c.question });
-          const it = p.final.items.find((x) => keyOf(x) === k || keyOf({ question: x.question }) === k);
-          const fromAi = cr.get(k) || [...cr.values()].find((x) => keyOf({ question: x.question }) === keyOf({ short: it && it.short }));
-          c.final_points = it ? it.points : c.run1_points;
+        const cr = new Map(comps.map((c) => [itemKey({ question: c.question }), c]));
+        p.comparison.forEach((c, i) => {
+          const it = merged[i];
+          const fromAi = cr.get(itemKey({ question: c.question })) || cr.get(c.key);
+          c.final_points = it.points;
           if (fromAi && fromAi.analysis) c.analysis = String(fromAi.analysis).slice(0, 600);
         });
       });
@@ -824,7 +835,8 @@ Trả về JSON theo schema.`,
     if (!final) {
       if (r1 && r2) final = Math.abs(r1.score - r2.score) <= 0.25 ? r1 : (r1.score <= r2.score ? r1 : r2);
       else final = r1 || r2;
-      p.comparison.forEach((c) => { if (c.final_points == null) c.final_points = (final.items.find((x) => x.question === c.question) || {}).points ?? null; });
+      const mf = final === r2 ? p.m2 : p.m1;
+      p.comparison.forEach((c) => { if (c.final_points == null && mf && mf.has(c.key)) c.final_points = mf.get(c.key).points; });
     }
     // Bài nộp không tự viết tay (ảnh chụp màn hình / lời giải in sẵn / ảnh AI tạo) → 0 điểm CẢ BÀI. Chỉ khi MỌI lần chấm
     // thành công đều nhận như vậy (1 lần nghi, lần kia không → giữ điểm, gắn cờ giáo viên xem lại) để tránh cho 0 oan.
@@ -844,7 +856,13 @@ Trả về JSON theo schema.`,
         teacher_comment: 'Em cần tự làm và viết tay bài làm, không nộp ảnh chụp lời giải.',
       };
     }
-    const spread = r1 && r2 ? round2(Math.abs(r1.score - r2.score)) : null;
+    // Mọi con số hiển thị (Lần 1 / Lần 2 / Chốt / trên ảnh / lưu DB) đều là điểm CẢ BÀI trên thang giáo viên đặt, cùng 1 hàm
+    const totalsOf = (r) => ({ sumPts: r.sumPts, sumMax: r.sumMax, rubricTotal: r.rubricTotal });
+    const wholeOf = (r) => (s.header ? s.header(totalsOf(r)) : { total: r.score, raw: r.sumPts, rawMax: r.sumMax, totalMax: maxScore, converted: !coversScale(r.sumMax, maxScore) });
+    const whole = wholeOf(final);
+    const t1 = r1 && wholeOf(r1).total, t2 = r2 && wholeOf(r2).total;
+    const spread = r1 && r2 ? round2(Math.abs(t1 - t2)) : null;
+    const extraItems = whole.converted && final.sumMax > maxScore + 0.01;
     const missingItems = final.rubricTotal > 0 && final.sumMax < final.rubricTotal - 0.01 && !coversScale(final.sumMax, maxScore);
     const reviewFailed = r1 && r2 && !p.reviewSkipped && !p.reviewModel;
     const illegibleItems = final.items.filter((it) => it.illegible).map((it) => ({ short: it.short, page: it.page }));
@@ -864,6 +882,7 @@ Trả về JSON theo schema.`,
     if (spread == null) notes.push('Chỉ chấm được 1 lần (lần còn lại lỗi) — nên xem lại.');
     if (reviewFailed) notes.push('Lần đối chiếu không chạy được — điểm lấy theo lần chấm chặt hơn.');
     if (missingItems) notes.push(`AI chỉ liệt kê các ý có tổng ${final.sumMax}/${final.rubricTotal} điểm biểu điểm — phần thiếu tính 0 điểm, nên xem lại.`);
+    if (extraItems) notes.push(`Các ý AI chấm có tổng ${final.sumMax} điểm, bài tập đặt ${maxScore} điểm cho phần này — đã quy đổi, nên xem lại số câu / điểm từng phần của bài tập.`);
     if (spread != null && spread > 1) notes.push(`Hai lần chấm lệch ${spread} điểm — nên xem lại.`);
     if (usedFallback) notes.push(`Model chấm chính (${precise.join(', ')}) quá tải / hết lượt quá lâu nên bài này chấm bằng model dự phòng (${fallbackUsed.join(', ')}, kém chính xác hơn) — nên xem lại.`);
     if (hasIllegible) {
@@ -873,12 +892,14 @@ Trả về JSON theo schema.`,
       notes.push(`Có phần không đọc được (? ở ${illegParts.join('/')}) — giáo viên xem lại.`);
     }
     if (sumMismatch) notes.push(`Cộng điểm theo nhóm (${sumByGroup}) lệch tổng điểm (${final.sumPts}) — giáo viên xem lại.`);
-    const needsTeacher = spread == null || spread > 1 || reviewFailed || missingItems || usedFallback || hasIllegible || sumMismatch
+    const needsTeacher = spread == null || spread > 1 || reviewFailed || missingItems || extraItems || usedFallback || hasIllegible || sumMismatch
       || notHandwritten || notHandwrittenSuspect;
     const review = {
-      run1: r1 ? { score: r1.score, model: r1.model } : null,
-      run2: r2 ? { score: r2.score, model: r2.model } : null,
-      final: { score: final.score, model: p.reviewModel || (final === r2 ? r2.model : r1 && r1.model) },
+      run1: r1 ? { score: t1, model: r1.model } : null,
+      run2: r2 ? { score: t2, model: r2.model } : null,
+      final: { score: whole.total, model: p.reviewModel || (final === r2 ? r2.model : r1 && r1.model) },
+      // Tổng các câu / tổng tối đa → điểm cả bài (converted = phải quy đổi vì tổng các câu khác thang)
+      total: { raw: whole.raw, raw_max: whole.rawMax, score: whole.total, max: whole.totalMax, converted: whole.converted },
       spread,
       skipped: p.reviewSkipped,
       needs_teacher: needsTeacher,
@@ -902,18 +923,19 @@ Trả về JSON theo schema.`,
       try {
         graded = await renderGradedPages(s.pages, final, {
           prefix: s.annotatePrefix,
-          score: final.score,
+          score: whole.total,
           maxScore,
-          header: s.header ? s.header(final.score) : undefined,
+          header: whole,
         });
       } catch (err) {
         console.error(`[AI grading] vẽ ảnh chấm lỗi: ${err.message}`);
       }
     }
-    console.log(`[AI grading]${multi ? ` S${s.idx}/${S.length}` : ''} lần 1=${r1 ? `${r1.score} (${r1.model})` : 'lỗi'}, lần 2=${r2 ? `${r2.score} (${r2.model})` : 'lỗi'} → chốt ${final.score}/${maxScore}${p.reviewModel ? ` (đối chiếu ${p.reviewModel})` : ''}`);
+    console.log(`[AI grading]${multi ? ` S${s.idx}/${S.length}` : ''} lần 1=${r1 ? `${t1} (${r1.model})` : 'lỗi'}, lần 2=${r2 ? `${t2} (${r2.model})` : 'lỗi'} → chốt ${whole.total}/${whole.totalMax}${p.reviewModel ? ` (đối chiếu ${p.reviewModel})` : ''}`);
     results[s.i] = {
       ok: true,
-      score: final.score,
+      score: final.score, // phần AI, trên thang phần AI
+      totals: totalsOf(final), // để tính điểm cả bài (homeworkScoring.finalTotal)
       // 0 điểm CẢ BÀI (kể cả phần máy tự chấm) — hàng chờ (gradingQueue.finalize) áp dụng
       zero_all: notHandwritten ? { reason: 'not_handwritten', feedback: NOT_HANDWRITTEN_FEEDBACK, note: notHandNote } : null,
       // Dấu vân tay bài làm (dHash từng trang + nội dung từng ý) — copyCheck so với bài các bạn cùng bài tập

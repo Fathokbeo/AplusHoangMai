@@ -10,6 +10,8 @@ const IMAGE_MIMES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif
 
 // Bảng giá USD / 1M token (input / output); model khác dùng giá opus làm mặc định
 const PRICING = [
+  ['claude-opus-5-6', { input: 4, output: 20 }],
+  ['claude-sonnet-5-6', { input: 2, output: 10 }],
   ['claude-opus-5-5', { input: 4, output: 20 }],
   ['claude-sonnet-5-5', { input: 2, output: 10 }],
   ['claude-haiku-5-5', { input: 0.1, output: 0.5 }],
@@ -254,6 +256,12 @@ function parseMessage(model, msg, opts = {}, { batch = false } = {}) {
     err.retryable = true;
     throw err;
   }
+  // Model 5.6: JSON không khớp schema → vẫn trả 200 nhưng nội dung có thể cụt, không được dùng để cho điểm → gọi lại
+  if (stopReason === 'schema_enforcement_failed') {
+    const err = new Error(`${model}: AI không trả về JSON hợp lệ (stop_reason=${stopReason})`);
+    err.retryable = true;
+    throw err;
+  }
   const text = Array.isArray(msg && msg.content)
     ? msg.content.filter((b) => b && b.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('')
     : '';
@@ -294,7 +302,7 @@ function resolveEffort(opts = {}) {
 function buildParams(model, parts, opts = {}) {
   const baseContent = toClaudeContent(parts);
   // max_tokens tính CẢ phần suy nghĩ (effort cao nghĩ nhiều) → cho dư gấp đôi để JSON không bị cắt cụt (cắt cụt = gọi lại,
-  // tốn tiền gấp đôi). Chỉ tính tiền token thật sự sinh ra nên trần cao không tốn thêm. Model 5.5 cho tối đa 128K.
+  // tốn tiền gấp đôi). Chỉ tính tiền token thật sự sinh ra nên trần cao không tốn thêm. Model 5.5 / 5.6 cho tối đa 128K.
   const maxTokens = Math.min(128000, Math.max(16000, (Number(opts.maxOutputTokens) || 32000) * 2));
   const effort = resolveEffort(opts);
   const jsonSchema = opts.schema ? toJsonSchema(opts.schema) : null;

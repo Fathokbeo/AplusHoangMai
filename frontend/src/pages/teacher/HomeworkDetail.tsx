@@ -973,8 +973,18 @@ function GradedAside({ sub }: { sub: any }) {
           <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
             {review.run1 && <span className="badge badge-gray">Lần 1: {review.run1.score}</span>}
             {review.run2 && <span className="badge badge-gray">Lần 2: {review.run2.score}</span>}
-            {review.final && <span className="badge badge-purple">Chốt: {review.final.score}</span>}
+            {/* Chốt luôn là điểm đang lưu của bài (cùng số với tiêu đề) */}
+            {review.final && <span className="badge badge-purple">Chốt: {sub.score ?? review.final.score}</span>}
           </div>
+          {review.total?.converted && (
+            <div style={{ marginTop: 4 }}>
+              Tổng các câu {review.total.raw}/{review.total.raw_max} → quy về thang {review.total.max}: <strong>{review.total.score}</strong>
+              <span style={{ color: '#E65100' }}> (các câu của bài tập cộng lại được {review.total.raw_max}, không phải {review.total.max} — kiểm tra lại số câu / điểm từng phần)</span>
+            </div>
+          )}
+          {!review.total && review.final && review.final.score !== sub.score && (
+            <div style={{ marginTop: 4, color: '#999' }}>Lần 1, Lần 2 của bài chấm cũ là điểm phần AI, chưa quy về thang điểm của bài.</div>
+          )}
           {/* Model đã chấm — để đối chiếu bài lệch có phải do chấm bằng model yếu hơn (key hết lượt model mạnh) */}
           <div style={{ marginTop: 4, fontSize: '0.72rem', color: '#999' }}>
             Model: {[...new Set([review.run1?.model, review.run2?.model, review.final?.model].filter(Boolean))].join(', ') || '—'}
