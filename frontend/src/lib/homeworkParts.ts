@@ -118,10 +118,6 @@ export function hasUnsetKey(cfg: PartsConfig | null, key: PartKey): boolean {
   return false;
 }
 
-export function anyUnsetKey(cfg: PartsConfig | null): boolean {
-  return (['multiple_choice', 'true_false', 'short_answer'] as PartKey[]).some((k) => hasUnsetKey(cfg, k));
-}
-
 // Chuẩn hóa parts_config nhận từ server (có thể null / chuỗi JSON / thiếu trường) về dạng đầy đủ.
 export function normalizePartsConfig(raw: any): PartsConfig {
   const base = emptyPartsConfig();

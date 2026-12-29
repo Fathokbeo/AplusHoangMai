@@ -35,7 +35,7 @@ export default function Sidebar({ collapsed, onToggle }: Props) {
         <div className="sidebar-logo">
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
             <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <img src="/logo.jpg" alt="Logo" style={{ height: 44, borderRadius: 8 }} />
+              <img src="/logo-sm.jpg" alt="Logo" style={{ height: 44, borderRadius: 8 }} />
               <div>
                 <div style={{ color: 'white', fontWeight: 800, fontSize: '0.85rem', lineHeight: 1.2 }}>APLUS</div>
                 <div style={{ color: 'rgba(255,255,255,0.6)', fontSize: '0.72rem' }}>HOÀNG MAI</div>

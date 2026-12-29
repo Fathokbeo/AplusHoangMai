@@ -32,15 +32,6 @@ const isGrade = (v: unknown) => GRADES.includes(Number(v));
 const PLAYABLE = /(youtube\.com|youtu\.be|vimeo\.com|facebook\.com\/.*\/videos|\.(mp4|webm|ogg|mov|m4v|m3u8)(\?|#|$))/i;
 export const isPlayable = (v: NonNullable<OutlineVideoData>) => v.is_file || PLAYABLE.test(v.url);
 
-export function OutlineVideo({ video, label }: { video: NonNullable<OutlineVideoData>; label: string }) {
-  if (isPlayable(video)) return <VideoPlayer url={video.url} type="url" />;
-  return (
-    <a className="btn btn-ghost" href={video.url} target="_blank" rel="noreferrer" style={{ border: '1px solid #E0E0E0' }}>
-      <ExternalLink size={15} /> Mở {label.toLowerCase()}
-    </a>
-  );
-}
-
 // Huy hiệu những thứ đề cương có (hiện trên thẻ)
 function Features({ o }: { o: OutlineData }) {
   const items: [boolean, LucideIcon, string][] = [

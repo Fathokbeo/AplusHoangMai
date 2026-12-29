@@ -687,6 +687,20 @@ function initSchema() {
     )
   `);
 
+  // Index cho các truy vấn chạy nhiều (Tổng quan, xếp hạng, danh sách lớp). Chỉ giúp đọc nhanh, không đổi dữ liệu.
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_class_students_student ON class_students(student_id);
+    CREATE INDEX IF NOT EXISTS idx_classes_teacher ON classes(teacher_id);
+    CREATE INDEX IF NOT EXISTS idx_classes_course ON classes(course_id);
+    CREATE INDEX IF NOT EXISTS idx_homework_class ON homework(class_id);
+    CREATE INDEX IF NOT EXISTS idx_lessons_class ON lessons(class_id);
+    CREATE INDEX IF NOT EXISTS idx_chapters_class ON chapters(class_id);
+    CREATE INDEX IF NOT EXISTS idx_class_assistants_assistant ON class_assistants(assistant_id);
+    CREATE INDEX IF NOT EXISTS idx_submissions_student ON submissions(student_id);
+    CREATE INDEX IF NOT EXISTS idx_submissions_scores ON submissions(homework_id, student_id, score, best_score, grading_status);
+    CREATE INDEX IF NOT EXISTS idx_submissions_status ON submissions(grading_status, score);
+  `);
+
   const admin = db.prepare("SELECT id FROM users WHERE role='admin' LIMIT 1").get();
   if (!admin) {
     const hash = bcrypt.hashSync('admin123', 10);

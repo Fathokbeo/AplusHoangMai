@@ -335,7 +335,7 @@ export default function Home() {
             width: '100%', boxSizing: 'border-box', aspectRatio: '12 / 5', minHeight: 260, display: 'flex', alignItems: 'center', justifyContent: 'center', flexDirection: 'column',
             color: 'white', textAlign: 'center', padding: '2rem'
           }}>
-            <img src="/logo.jpg" alt="Logo" style={{ height: 80, borderRadius: 12, marginBottom: 20 }} />
+            <img src="/logo-sm.jpg" alt="Logo" style={{ height: 80, borderRadius: 12, marginBottom: 20 }} />
             <h1 style={{ fontSize: '2rem', fontWeight: 800, margin: '0 0 12px', color: 'white' }}>
               {settings.hero_title || 'Trung Tâm Giáo Dục APLUS Hoàng Mai'}
             </h1>

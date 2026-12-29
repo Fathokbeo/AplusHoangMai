@@ -147,9 +147,6 @@ export const gift = (box = '#E53935', ribbon = '#FFD54F') => `<rect x="-15" y="-
 <rect x="-3" y="-14" width="6" height="30" fill="${ribbon}"/><path d="M0 -14 C-10 -24 -16 -16 -8 -14 M0 -14 C10 -24 16 -16 8 -14" stroke="${ribbon}" stroke-width="3" fill="none"/>`;
 export const ornament = (c = '#E53935') => `<line x1="0" y1="-22" x2="0" y2="-14" stroke="#B0BEC5" stroke-width="1.2"/><rect x="-3.5" y="-16" width="7" height="4" rx="1" fill="#FFD54F"/>
 <circle r="12" fill="${c}"/><path d="M-11 -3 C-4 1 4 1 11 -3" stroke="rgba(255,255,255,0.5)" stroke-width="2" fill="none"/><circle cx="-4" cy="-5" r="2.4" fill="rgba(255,255,255,0.55)"/>`;
-export const candyCane = () => `<path d="M6 26 V-10 C6 -20 -8 -20 -8 -12" stroke="#FAFAFA" stroke-width="7" fill="none" stroke-linecap="round"/>
-<path d="M6 26 V-10 C6 -20 -8 -20 -8 -12" stroke="#E53935" stroke-width="7" fill="none" stroke-linecap="round" stroke-dasharray="4 4"/>`;
-
 export const dot = (r = 2, c = '#FFF') => `<circle r="${r}" fill="${c}"/>`;
 
 // ── Ghép hình ────────────────────────────────────────────────────────────────

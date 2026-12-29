@@ -210,7 +210,6 @@ const OCCASIONS = {
 const PREVIEW_ALIAS: Record<string, keyof typeof OCCASIONS> = {
   women: '20-10', 'phu-nu': '20-10', national: '2-9', 'quoc-khanh': '2-9', midautumn: 'trung-thu', teacher: '20-11', 'nha-giao': '20-11',
 };
-export const PREVIEW_IDS = Object.keys(OCCASIONS);
 
 export function previewOccasion(id: string): Occasion | null {
   const key = (PREVIEW_ALIAS[id] || id) as keyof typeof OCCASIONS;

@@ -17,7 +17,7 @@ export default function Topbar({ onMenuClick, title, mobile = false }: Props) {
       <div style={{ display: 'flex', alignItems: 'center', gap: 12, minWidth: 0 }}>
         {mobile ? (
           <Link to="/" className="topbar-brand" style={{ minWidth: 0, padding: 0 }}>
-            <img src="/logo.jpg" alt="Logo" style={{ height: 34, borderRadius: 7, flexShrink: 0 }} />
+            <img src="/logo-sm.jpg" alt="Logo" style={{ height: 34, borderRadius: 7, flexShrink: 0 }} />
             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>APLUS Hoàng Mai</span>
           </Link>
         ) : (
@@ -32,7 +32,7 @@ export default function Topbar({ onMenuClick, title, mobile = false }: Props) {
             {/* Logo + tên: bấm để về trang Tổng quan (thanh menu bên trái mặc định ẩn nên cần lối về rõ ràng) */}
             {user && (
               <Link to={`/${user.role}/overview`} className="topbar-brand" title="Về Tổng quan">
-                <img src="/logo.jpg" alt="" style={{ height: 32, borderRadius: 7, flexShrink: 0 }} />
+                <img src="/logo-sm.jpg" alt="" style={{ height: 32, borderRadius: 7, flexShrink: 0 }} />
                 <span>APLUS Hoàng Mai</span>
               </Link>
             )}

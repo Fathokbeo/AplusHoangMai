@@ -47,7 +47,7 @@ export default function PublicLayout({ children }: { children: ReactNode }) {
       }}>
         <div style={{ maxWidth: PAGE_MAX, margin: '0 auto', display: 'flex', alignItems: 'center', justifyContent: 'space-between', height: 70 }}>
           <Link to="/" style={{ display: 'flex', alignItems: 'center', gap: 10, textDecoration: 'none', minWidth: 0 }}>
-            <img src="/logo.jpg" alt="Logo" style={{ height: 44, maxWidth: 'none', borderRadius: 8, flexShrink: 0 }} />
+            <img src="/logo-sm.jpg" alt="Logo" style={{ height: 44, maxWidth: 'none', borderRadius: 8, flexShrink: 0 }} />
             <div className="hide-xs" style={{ minWidth: 0 }}>
               <div style={{ color: solid ? '#C62828' : 'white', fontWeight: 800, fontSize: '1rem', lineHeight: 1.1, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>APLUS HOÀNG MAI</div>
               <div className="hide-mobile" style={{ color: solid ? '#888' : 'rgba(255,255,255,0.6)', fontSize: '0.7rem' }}>Trung Tâm Giáo Dục</div>

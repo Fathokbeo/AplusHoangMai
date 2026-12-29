@@ -88,14 +88,6 @@ export function summarizeEssayFeedback(s: any, hw: HwLike): string {
 
 export type ErrorTag = 'TT' | 'TB' | 'DD' | 'KT' | 'KL';
 
-export const ERROR_TAGS: { key: ErrorTag; short: string; label: string }[] = [
-  { key: 'TT', short: 'TT', label: 'tính toán' },
-  { key: 'TB', short: 'TB', label: 'trình bày, lập luận' },
-  { key: 'DD', short: 'ĐĐ', label: 'đọc đề' },
-  { key: 'KT', short: 'KT', label: 'kiến thức' },
-  { key: 'KL', short: 'KL', label: 'kết luận, kí hiệu' },
-];
-
 // Thứ tự dò: loại cụ thể trước, "trình bày" (hay đi kèm mọi lỗi) sau cùng
 const TAG_RULES: { key: ErrorTag; re: RegExp; phrase: string }[] = [
   { key: 'DD', re: /đọc đề|hiểu sai đề|hiểu nhầm đề|nhầm đề|sai yêu cầu|không đúng yêu cầu|sót/i, phrase: 'đọc đề chưa kĩ bài' },

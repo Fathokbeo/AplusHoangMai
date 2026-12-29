@@ -12,6 +12,9 @@ const FRONTEND_URL = process.env.FRONTEND_URL || 'http://localhost:5173';
 app.set('trust proxy', 1);
 app.disable('x-powered-by'); // không quảng cáo "Express" cho người dò lỗ hổng
 
+// Nén JS/CSS/JSON (nhỏ còn khoảng 1/4); ảnh, video, PDF vốn đã nén thì tự bỏ qua.
+// Máy chủ chưa cài thư viện thì vẫn chạy bình thường, chỉ là không nén.
+try { app.use(require('compression')()); } catch { console.warn('Chưa cài thư viện compression, chạy không nén'); }
 app.use(cors({ origin: [FRONTEND_URL, 'http://localhost:5173'], credentials: true }));
 app.use(express.json({ limit: '50mb' }));
 app.use(express.urlencoded({ extended: true, limit: '50mb' }));
@@ -31,7 +34,8 @@ app.use('/uploads', uploadsAuth, express.static(path.join(__dirname, '../uploads
   setHeaders: (res, filePath) => {
     const dir = path.basename(path.dirname(filePath));
     // Không cho proxy/CDN dùng chung bộ nhớ đệm cho file riêng tư
-    if (!PUBLIC_DIRS.has(dir)) res.setHeader('Cache-Control', 'private, no-cache');
+    // Ảnh công khai có tên ngẫu nhiên (đổi ảnh = đổi tên) → trình duyệt giữ lại, khỏi hỏi máy chủ mỗi lần xem
+    res.setHeader('Cache-Control', PUBLIC_DIRS.has(dir) ? 'public, max-age=2592000, immutable' : 'private, no-cache');
   },
 }));
 
@@ -61,7 +65,12 @@ require('./services/gradingQueue').startGradingWorker();
 // Serve frontend build (single-service deploy). Nếu đã build frontend, phục vụ luôn.
 const frontendDist = path.join(__dirname, '../../frontend/dist');
 if (fs.existsSync(frontendDist)) {
-  app.use(express.static(frontendDist));
+  // assets/: tên file chứa mã băm nội dung → lưu lâu dài. index.html luôn hỏi lại để nhận bản mới ngay sau khi deploy.
+  app.use('/assets', express.static(path.join(frontendDist, 'assets'), { immutable: true, maxAge: '1y' }),
+    (req, res) => res.status(404).end()); // file của bản cũ đã mất: báo 404, đừng trả index.html
+  app.use(express.static(frontendDist, {
+    setHeaders: (res, filePath) => res.setHeader('Cache-Control', filePath.endsWith('.html') ? 'no-cache' : 'public, max-age=86400'),
+  }));
   // SPA fallback: mọi request không phải /api hay /uploads trả về index.html
   app.get(/^\/(?!api|uploads).*/, (req, res) => {
     res.sendFile(path.join(frontendDist, 'index.html'));
