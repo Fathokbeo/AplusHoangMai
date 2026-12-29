@@ -49,6 +49,30 @@ router.get('/levels', (req, res) => {
   res.json(levelsOf(rows));
 });
 
+// Link trang cá nhân do giáo viên gõ tay: thiếu https:// thì thêm vào, không phải link web thì coi như chưa có.
+function profileUrl(raw) {
+  const s = String(raw || '').trim();
+  if (/^https?:\/\/\S+$/i.test(s)) return s;
+  return /^[\w-]+(\.[\w-]+)+([/?#]\S*)?$/.test(s) ? `https://${s}` : null;
+}
+
+// Nút nổi "Liên hệ trợ giảng": trợ giảng các lớp học sinh ĐANG học, chỉ trả tên + link trang cá nhân + tên lớp
+// (không kèm SĐT, ảnh, lịch làm việc). Trợ giảng dạy nhiều lớp của học sinh chỉ hiện một lần.
+router.get('/assistants', (req, res) => {
+  const rows = getDb().prepare(`
+    SELECT a.id, a.full_name, a.facebook_url, cl.id class_id, cl.title class_title
+    FROM class_students cs JOIN classes cl ON cs.class_id=cl.id
+    JOIN class_assistants ca ON ca.class_id=cl.id JOIN assistants a ON ca.assistant_id=a.id
+    WHERE cs.student_id=? AND cl.active=1 ORDER BY cl.created_at DESC, ca.created_at, ca.id
+  `).all(req.user.id);
+  const byId = new Map();
+  rows.forEach((r) => {
+    if (!byId.has(r.id)) byId.set(r.id, { id: r.id, full_name: r.full_name, url: profileUrl(r.facebook_url), classes: [] });
+    byId.get(r.id).classes.push({ id: r.class_id, title: r.class_title });
+  });
+  res.json([...byId.values()]);
+});
+
 router.get('/my-classes', (req, res) => {
   const db = getDb();
   const classes = db.prepare(`
